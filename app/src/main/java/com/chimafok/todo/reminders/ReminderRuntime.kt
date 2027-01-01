@@ -9,6 +9,7 @@ import com.chimafok.todo.data.*
 import com.chimafok.todo.i18n.I18n
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -31,6 +32,12 @@ object ReminderRuntime {
         alerts.migrate()
         engine = ReminderEngine(database,alerts)
         runCatching { alerts.syncTimer() }
+        scope.launch {
+            combine(database.invalidationTracker.createFlow("tasks","occurrences","extra_records"), alerts.clock) { _, _ -> Unit }.collect {
+                runCatching { validateFocus() }
+                runCatching { com.chimafok.todo.TodayWidget.update(app) }
+            }
+        }
         scope.launch {
             database.invalidationTracker.createFlow("schedule_outbox", "recurring_series", "series_reminders",
                 "retention_policy", "purge_cancellations").collect {
@@ -56,11 +63,16 @@ object ReminderRuntime {
         I18n.setChoice(database.history().policy()?.language ?: "SYSTEM")
         HistoryRepository(database).maintain()
         RecurringRepository(database).reconcileAll(continueOnFailure = true)
-        alerts.clock.value?.let { clock ->
+        validateFocus()
+    }
+
+    // Task edits without a reminder need to invalidate a bound timer too.
+    private suspend fun validateFocus() {
+        alerts.clock.value?.takeIf { it.taskId.isNotEmpty() }?.let { clock ->
             val task = database.dao().task(clock.taskId)
             if (task == null || task.deletedAt != null || task.status == TaskStatus.COMPLETED ||
                 task.revision != clock.revision || database.dao().occurrence(task.id)?.excludedByRule == true)
-                alerts.stopTimer(clock.token)
+                alerts.stopTimer(clock.token,present=false)
         }
     }
 
@@ -103,11 +115,13 @@ object ReminderRuntime {
         }
     }
 
-    suspend fun startCountdown(id:String,revision:Long,until:Long) = withContext(Dispatchers.IO) {
+    suspend fun startCountdown(id:String,revision:Long,until:Long,total:Long=0L,
+                               mode:FocusMode=FocusMode.COUNTDOWN,round:Int=1,resumeToken:String?=null) = withContext(Dispatchers.IO) {
         guard.withLock {
-            val task = requireNotNull(database.dao().task(id))
+            val task = if(id.isEmpty()) TaskEntity("", "自由专注","","",createdAt=0,updatedAt=0,revision=0)
+                else requireNotNull(database.dao().task(id))
             check(task.revision == revision && database.dao().occurrence(id)?.excludedByRule != true)
-            alerts.startTimer(task,until)
+            alerts.startTimer(task,until,total,mode,round,resumeToken,replace=false)
         }
     }
 
@@ -167,9 +181,11 @@ class RestoreSchedules : BroadcastReceiver() {
 }
 
 class TodoApplication : Application() {
-    override fun onCreate() { super.onCreate(); ReminderRuntime.start(this) }
+    override fun onCreate() { super.onCreate(); com.chimafok.todo.ui.Appearance.load(this); ReminderRuntime.start(this) }
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
+        com.chimafok.todo.ui.Appearance.load(this)
+        com.chimafok.todo.TodayWidget.refresh(this)
         I18n.refreshSystem()
     }
 }

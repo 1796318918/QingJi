@@ -33,7 +33,7 @@ object BackupFormat {
 
     fun encode(graph: BackupGraph, now: Long, appVersion: String): String {
         val portable=graph.portable();validateBackup(portable,false)
-        return canonical(mapOf("format" to "Todo-App", "formatVersion" to 10, "schemaVersion" to 14,
+        return canonical(mapOf("format" to "Todo-App", "formatVersion" to 11, "schemaVersion" to 15,
             "exportedAt" to now,"appVersion" to appVersion,"data" to portable.normalized()))
     }
     fun decode(text: String): BackupDocument {
@@ -45,13 +45,14 @@ object BackupFormat {
         require(root.keys==setOf("format","formatVersion","schemaVersion","exportedAt","appVersion","data")){tr(R.string.text_incomplete_backup_fields_or_unsupported_version_4bccd7)}
         val legacy = root["formatVersion"] == 1L && root["schemaVersion"] == 7L
         val images = root["formatVersion"] in listOf(4L, 5L) && root["schemaVersion"] == 9L
-        val precise = root["formatVersion"] == 10L && root["schemaVersion"] == 14L
-        val current = precise || root["formatVersion"] == 9L && root["schemaVersion"] == 13L
+        val current = root["formatVersion"] == 11L && root["schemaVersion"] == 15L
+        val precise = current || (root["formatVersion"] == 10L && root["schemaVersion"] == 14L)
+        val memos = precise || (root["formatVersion"] == 9L && root["schemaVersion"] == 13L)
         val plans = root["formatVersion"] == 8L && root["schemaVersion"] == 12L
         val journal = root["formatVersion"] == 7L && root["schemaVersion"] == 11L
         val language = root["formatVersion"] == 6L && root["schemaVersion"] == 10L
-        require(root["format"]=="Todo-App" && (current || plans || journal || language || images || legacy || (root["formatVersion"] in listOf(2L, 3L) && root["schemaVersion"]==8L))){tr(R.string.text_unsupported_backup_format_or_schema_supports_c94239)}
-        val inputTables = if (legacy) legacyBackupTables else if (current) backupTables else if (plans) planBackupTables else if (journal) journalBackupTables else if (language) languageBackupTables else if (images) imageBackupTables else previousBackupTables
+        require(root["format"]=="Todo-App" && (memos || plans || journal || language || images || legacy || (root["formatVersion"] in listOf(2L, 3L) && root["schemaVersion"]==8L))){tr(R.string.text_unsupported_backup_format_or_schema_supports_c94239)}
+        val inputTables = if (legacy) legacyBackupTables else if (current) backupTables else if (memos) memoBackupTables else if (plans) planBackupTables else if (journal) journalBackupTables else if (language) languageBackupTables else if (images) imageBackupTables else previousBackupTables
         val exported=root["exportedAt"] as? Long ?: error(tr(R.string.text_missing_export_time_728e18))
         val version=root["appVersion"] as? String ?: error(tr(R.string.text_missing_app_version_82e274));require(version.length in 1..80)
         val raw=root["data"] as? Map<*,*> ?: error(tr(R.string.text_missing_backup_data_fb76fc))
@@ -81,8 +82,8 @@ object BackupFormat {
         if (root["formatVersion"] in listOf(1L, 2L)) require(canonical.rows("tasks").none {
             it["categoryId"] == STUDY_ID && it["status"] !in listOf(TaskStatus.OPEN.name, TaskStatus.COMPLETED.name)
         }) { tr(R.string.text_in_progress_study_tasks_require_backup_226dec) }
-        if (!current && !plans && !journal && !language && !images) require(referencedImageIds(canonical).isEmpty()) { tr(R.string.text_image_attachments_require_backup_format_730ad2) }
-        if (current || plans || journal || language) require(canonical.rows("settings").all { it["language"] != null }) { tr(R.string.text_the_backup_is_missing_its_language_f982ae) }
+        if (!memos && !plans && !journal && !language && !images) require(referencedImageIds(canonical).isEmpty()) { tr(R.string.text_image_attachments_require_backup_format_730ad2) }
+        if (memos || plans || journal || language) require(canonical.rows("settings").all { it["language"] != null }) { tr(R.string.text_the_backup_is_missing_its_language_f982ae) }
         validateBackup(canonical,false)
         return BackupDocument(canonical,exported,version)
     }
@@ -128,6 +129,61 @@ private fun canonicalSystems(graph:BackupGraph):BackupGraph {
     } } })
 }
 
+// These records are independent of task lifetimes. For example, a focus session
+// may outlive its task. Only restore inert data understood by the current app.
+private fun validateExtra(r: BackupRow) {
+    val id = r.text("id")
+    val value = r.text("value")
+    fun validId(v: Any?) = v is String && v.isNotBlank() && v.length <= 200 && v.none { it.code < 32 }
+    fun date(s: String) = LocalDate.parse(s).let { it.year in 1..9999 && it.toString() == s }
+    fun time(s: String) = LocalTime.parse(s).toString() == s
+    fun number(range: IntRange) = value.toIntOrNull()?.let { it in range && value == it.toString() } == true
+
+    require(value.length <= 400_000) { "扩展记录过长" }
+    val valid = when (r.text("kind")) {
+        "estimate" -> number(1..1440)
+        "tagColor" -> number(0..5)
+        "goal" -> id == "weight" && number(1..99999)
+        "source" -> validId(value)
+        "picks" -> {
+            val ids = strictJson(value) as List<*>
+            date(id) && ids.size <= 3 && ids.distinct().size == ids.size && ids.all(::validId)
+        }
+        "slot" -> {
+            val slot = strictJson(value) as Map<*, *>
+            date(slot["day"] as String) && time(slot["time"] as String)
+        }
+        "memo" -> {
+            val memo = strictJson(value) as Map<*, *>
+            val tags = memo["tags"] as List<*>
+            tags.size <= 12 && tags.all { it is String && it.length in 1..32 } &&
+                listOf("pinned","favorite","trashed").all { memo[it] is Boolean }
+        }
+        "focus" -> {
+            val focus = strictJson(value) as Map<*, *>
+            val slices = focus["slices"] as List<*>
+            (focus["taskId"] == "" || validId(focus["taskId"])) && slices.isNotEmpty() &&
+                slices.all { it is List<*> && it.size == 2 && it.all { ms -> ms is Long } } &&
+                focusSlices(listOf(Extra("focus",id,value))).size == slices.size
+        }
+        "template" -> {
+            val rows = strictJson(value) as List<*>
+            value.length <= 200_000 && rows.isNotEmpty() && rows.indices.all { i ->
+                val row = rows[i] as Map<*, *>
+                val at = row["time"] as String
+                val parent = row["parent"] as Long
+                val title = row["title"] as String
+                title.isNotBlank() && title.length <= 200 && (row["notes"] as String).length <= 20_000 &&
+                    (if (i==0) parent == -1L else parent in 0L until i.toLong()) && row["offset"] is Long &&
+                    (at.isEmpty() || time(at)) && (row["minutes"] as Long) in 1L..1440L &&
+                    (row["tags"] as List<*>).all { tag -> tag is String && tag.isNotBlank() && tag.length <= 50 }
+            }
+        }
+        else -> false
+    }
+    require(valid) { "备份中的扩展记录无效" }
+}
+
 /** Validate the whole graph before any SQL mutation. Local graphs may also contain trash. */
 fun validateBackup(g:BackupGraph, allowTrash:Boolean) {
     require(g.tables.keys.all { it in backupTables })
@@ -142,6 +198,9 @@ fun validateBackup(g:BackupGraph, allowTrash:Boolean) {
     fun idMap(t:String)=g.rows(t).associateBy { it.text("id") }
     fun name(r:BackupRow){val n=r.text("name");require(n==n.trim() && n.length in 1..50){tr(R.string.text_category_and_tag_names_must_contain_ce6911)}}
     val categories=idMap("categories");val tags=idMap("tags");val tasks=idMap("tasks");val series=idMap("recurring_series");val rules=idMap("series_rules")
+    for (r in g.rows("extra_records")) {
+        validateExtra(r)
+    }
     for (r in g.rows("memos")) {
         require(r.text("title").length <= Memo.TITLE && r.text("body").length <= Memo.BODY) { "备忘录过长" }
     }

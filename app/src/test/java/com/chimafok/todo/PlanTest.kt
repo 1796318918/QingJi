@@ -150,7 +150,7 @@ class PlanTest {
         val backup=BackupRepository(db)
         val data=BackupFormat.decode(backup.export("test")).data
         val file=canonical(mapOf("format" to "Todo-App","formatVersion" to 7,"schemaVersion" to 11,
-            "appVersion" to "1.6.3","exportedAt" to 1L,"data" to data.tables.minus("memos").mapValues {
+            "appVersion" to "1.6.3","exportedAt" to 1L,"data" to data.tables.minus("extra_records").minus("memos").mapValues {
                 (_,rs) -> rs.map { it.minus("monthMask").minus("parentId") }
             }))
         val legacy=BackupFormat.decode(file)

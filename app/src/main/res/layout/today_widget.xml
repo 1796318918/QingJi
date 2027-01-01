@@ -1,0 +1,19 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_panel" android:orientation="vertical" android:paddingHorizontal="14dp"
+    android:paddingVertical="8dp" android:background="@drawable/widget_night"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="34dp" android:gravity="center_vertical">
+        <TextView android:id="@+id/widget_day" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="wrap_content" android:text="今日" android:textSize="17sp" android:textStyle="bold"
+            android:textColor="#FFFFFF" android:singleLine="true"/>
+        <TextView android:id="@+id/widget_count" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="2 / 5" android:textColor="#C4FA70" android:textSize="16sp" android:textStyle="bold"/>
+        <TextView android:id="@+id/widget_add" android:layout_width="36dp" android:layout_height="match_parent"
+            android:gravity="center" android:text="＋" android:contentDescription="新增" android:textColor="#C4FA70" android:textSize="23sp"/>
+    </LinearLayout>
+    <TextView android:id="@+id/widget_summary" android:layout_width="match_parent" android:layout_height="0dp"
+        android:layout_weight="1" android:gravity="center_vertical" android:text="今日待办" android:textSize="18sp"
+        android:textColor="#C4FA70" android:maxLines="2" android:ellipsize="end"/>
+    <LinearLayout android:id="@+id/widget_items" android:layout_width="match_parent"
+        android:layout_height="0dp" android:layout_weight="1" android:orientation="vertical"/>
+</LinearLayout>

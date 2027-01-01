@@ -13,12 +13,14 @@ internal data class Suggestion(
     val longTerm:Boolean=false, val start:LocalDate?=null, val due:LocalDate?=null, val time:LocalTime?=null,
     val frequency:RecurrenceFrequency?=null, val mask:Int=0, val until:LocalDate?=null,
     val children:List<Suggestion> = emptyList(), val selected:Boolean=true, val remind:Boolean=true,
-    val similar:String?=null, val appendTo:String?=null, val revision:Long?=null, val amount:Int?=null, val prior:Weight?=null
+    val similar:String?=null, val appendTo:String?=null, val revision:Long?=null, val amount:Int?=null, val prior:Weight?=null,
+    val labels:List<String> = emptyList(),val minutes:Int?=null,val pick:Boolean=false
 ) {
     val weekdays get() = DayOfWeek.entries.filter { mask and (1 shl it.ordinal)!=0 }.toSet()
     val monthMask get() = mask.takeIf { frequency==RecurrenceFrequency.MONTHLY }
     val count:Int get() = if (!selected) 0 else (if (appendTo==null) 1 else 0)+children.count { it.selected }
     fun valid(child:Boolean):Boolean {
+        if(minutes!=null && minutes !in 1..1440 || labels.any { it.isBlank() || it.length>50 }) return false
         if (amount!=null) return !child && due!=null && due<=LocalDate.now() && amount in 1..99999 && children.isEmpty()
         if (title.isBlank() || title.length>200 || notes.length>20000) return false
         if (child) return !longTerm && frequency==null && start==null && children.isEmpty()
@@ -112,7 +114,7 @@ internal class MemoImport(private val db:TodoDatabase) {
 
     // Match again under the same transaction as the writes. Never silently redirect an
     // approved new item into an existing task, even if another activity edited the list.
-    suspend fun commit(rows:List<Suggestion>,session:String?):List<String> = db.withTransaction {
+    suspend fun commit(rows:List<Suggestion>,session:String?,source:String?=null):List<String> = db.withTransaction {
         val chosen=rows.filter { it.count>0 }.map { it.copy(children=it.children.filter { c -> c.selected }) }
         require(chosen.isNotEmpty())
         require(chosen.all { it.valid(false) && it.children.all { c -> c.valid(true) } })
@@ -120,7 +122,13 @@ internal class MemoImport(private val db:TodoDatabase) {
         if (checked.rows!=chosen) throw AnalysisFailure("待办或选择有变化，请重新核对")
         val repo=TaskRepository(db)
         val journal=Journal(db)
-        chosen.map { item ->
+        if(source!=null && (db.memos().get(source)==null || Notes(db).getFlags(source).trashed))
+            throw AnalysisFailure("来源备忘录已变化")
+        suspend fun link(id:String) {
+            if(source!=null) db.extras().put(Extra("source",id,source))
+        }
+        val picks=mutableListOf<String>()
+        val result=chosen.map { item ->
             val base=item.due ?: LocalDate.now()
             if (item.amount!=null) {
                 journal.record(base,item.amount)
@@ -128,15 +136,24 @@ internal class MemoImport(private val db:TodoDatabase) {
             } else if (item.appendTo!=null) {
                 val parent=requireNotNull(db.dao().task(item.appendTo))
                 item.children.forEach { child ->
-                    repo.addChild(parent,child.title,child.notes,child.due ?: base,child.time,session.takeIf { child.remind })
+                    link(repo.addChild(parent,child.title,child.notes,child.due ?: base,child.time,session.takeIf { child.remind }))
                 }
                 repo.syncParent(parent.id)
                 parent.id
             } else {
-                journal.schedule(null,item.title,item.notes,false,base,item.time,item.frequency,1,item.weekdays,
+                val id=journal.schedule(null,item.title,item.notes,false,base,item.time,item.frequency,1,item.weekdays,
                     session,Plan(item.longTerm,item.start,item.due==null,item.until,item.monthMask,
-                        item.children.map { BranchDraft(it.title,it.time,it.due,it.notes,it.remind) },item.remind))
+                        item.children.map { BranchDraft(it.title,it.time,it.due,it.notes,it.remind) },item.remind,item.labels,item.minutes))
+                link(id)
+                if(source!=null) db.journal().children(id).forEach { link(it.id) }
+                if(item.pick) picks+=id
+                id
             }
         }
+        if(picks.isNotEmpty()) {
+            require(picks.size<=3)
+            savePicks(db,LocalDate.now(),picks)
+        }
+        result
     }
 }

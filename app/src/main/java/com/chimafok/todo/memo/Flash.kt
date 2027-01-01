@@ -55,7 +55,7 @@ class AnalysisFailure(val hint:String):Exception(hint)
 
 internal object FlashWire {
     // Only the selected note crosses the network boundary. No repository or chat history.
-    fun request(memo:Memo,now:ZonedDateTime):String {
+    fun request(memo:Memo,now:ZonedDateTime,commands:Boolean=false):String {
         val day=now.toLocalDate()
         val sunday=day.plusDays(7L-day.dayOfWeek.value)
         val instruction="""
@@ -67,26 +67,61 @@ internal object FlashWire {
             明天十点上课 → {"tasks":[{"title":"上课","kind":"day","dueDate":"${day.plusDays(1)}","time":"10:00"}]}。
             后天到下周结束之间完成作业 → {"tasks":[{"title":"完成作业","kind":"long","startDate":"${day.plusDays(2)}","dueDate":"${sunday.plusWeeks(1)}"}]}。
             固定某天用 day，截止前或期间完成一次用 long，可有 startDate。无日期用 long 不填日期。日期 YYYY-MM-DD，时间 HH:mm，模糊时间只记备注，不虚构。子项可有 notes、dueDate、time，默认继承日期、不继承时间。
+            如果用户明确给任务添加标签或预计用时，顶层任务可带 labels（字符串数组）和 minutes（1~1440 的整数），不要推断。预估耗时不等于提醒时间。
             仅明确反复执行时用 kind=day，dueDate 为首日或起始日，recurrence 为 {"type":"daily|weekly|monthly","days":[1,3,5],"until":"YYYY-MM-DD"}。每周 1-7，每月 1-31，每天省略 days。缺省字段省略，去重。
         """.trimIndent()
-        val input=JSONObject().put("title",memo.title).put("body",memo.body)
+        val operations=if(!commands) "" else """
+
+            在快捷输入中还可处理已有任务。仅当明确查询或修改已有数据时，用单个 {"command":{...}} 替代 tasks。创建新待办、重复提醒、记录体重仍使用 tasks。不要猜测用户已有数据。不支持删除。
+            command.type 只能是 list 查未完成任务、trend 体重趋势、move 改期、complete 标记已完成、rename 改名、split 拆分、pick 设今日重点、tag 添加标签、plan 分配空闲时间。tag 必须提供 labels 字符串数组。plan 需提供 minutes 可用分钟数，例如“只剩一小时做什么”用 {"command":{"type":"plan","minutes":60}}。只填写相关字段，不填空字符串。title 是原任务名的最短有效关键词，不含“这个任务”。from 和 to 为筛选日期（含首尾，单日两者相同）；after 和 before 筛选原时段（含开始不含结束）。all=true 仅用于明确批量。latest=true 表示刚创建的待办。
+            move 用 date 和 time 表示目标日期和时刻，未指定的省略。rename 用 newTitle。split 必须根据语境生成具体可执行的简短 steps 字符串数组，遵守指定数量。例如“把论文这个任务拆成五个阶段” → {"command":{"type":"split","title":"论文","steps":["确定选题","查阅文献","整理提纲","撰写初稿","修改定稿"]}}。
+            “这周还有哪些实验课任务” → {"command":{"type":"list","title":"实验课","from":"${sunday.minusDays(6)}","to":"$sunday"}}。“我把报告做完了” → {"command":{"type":"complete","title":"报告"}}。“明天完成报告”是新任务。不能把未来计划当作已完成。
+        """.trimIndent()
+        return request(instruction+"\n"+operations,JSONObject().put("title",memo.title).put("body",memo.body))
+    }
+
+    fun followUp(text:String):String=request("""
+        将用户本句解析成当前待办预览的局部调整。只返回 json {"edits":[...]}，不猜测清单内容。今天是 ${LocalDate.now()}。
+        每项必须指定目标，用 indexes:[1,2] 表示从1开始的序号，first:3 表示前三个，明确全部或已选用 selected:true。
+        可选字段 include 布尔表示勾选，取消或不要了表示 include:false，仅保留用 only:true 和 include:true。
+        改日期 date YYYY-MM-DD，改时间 time HH:mm，提前或延后用 shift 表示相对分钟数，提前为负，“一点”指15分钟。
+        加标签 labels 字符串数组，预计分钟数 minutes 整数，设为今天的重点 pick:true，改名 rename 字符串，完成 complete:true。
+        如果没有明确目标、不能识别或想要删除数据库记录，返回 {"edits":[]}。例如“把第二个提前半小时，第三个不要了” → {"edits":[{"indexes":[2],"shift":-30},{"indexes":[3],"include":false}]}。
+    """.trimIndent(),JSONObject().put("body",text))
+
+    private fun request(instructions:String,input:JSONObject):String {
         fun message(role:String,content:String)=JSONObject().put("role",role).put("content",content)
         return JSONObject().put("model","deepseek-flash").put("stream",false)
             .put("thinking",JSONObject().put("type","disabled"))
             .put("response_format",JSONObject().put("type","json_object"))
             .put("max_tokens",8192).put("messages",JSONArray()
-                .put(message("system",instruction)).put(message("user",input.toString()))).toString()
+                .put(message("system",instructions)).put(message("user",input.toString()))).toString()
     }
 
-    fun response(text:String):List<Suggestion> {
+    fun response(text:String):List<Suggestion> = answer(text,false).tasks
+
+    private fun content(text:String):Map<*,*> {
+        val choice=JSONObject(text).getJSONArray("choices").getJSONObject(0)
+        if(choice.getString("finish_reason")!="stop") throw AnalysisFailure("结果不完整，请缩短文字后重试")
+        return analysisJson(choice.getJSONObject("message").getString("content")) as Map<*,*>
+    }
+
+    fun edits(text:String):List<Amendment> {
+        val values=content(text)["edits"] as List<*>
+        if(values.size !in 1..24) throw AnalysisFailure("请用序号说明要调整的任务")
+        return values.map { parseAmendment(it as Map<*,*>) }
+    }
+
+    fun answer(text:String,commands:Boolean):Analysis {
         try {
-            val choice=JSONObject(text).getJSONArray("choices").getJSONObject(0)
-            if (choice.getString("finish_reason")!="stop") throw AnalysisFailure("结果不完整，请缩短备忘录后重试")
-            val raw=choice.getJSONObject("message").getString("content")
-            val result=analysisJson(raw) as Map<*,*>
+            val result=content(text)
+            if("command" in result) {
+                require(commands && "tasks" !in result)
+                return Analysis(command=Command.parse(result["command"] as Map<*,*>))
+            }
             val rows=result["tasks"] as List<*>
             require(rows.size<=120)
-            return rows.map { parse(it as Map<*,*>,false) }
+            return Analysis(tasks=rows.map { parse(it as Map<*,*>,false) })
         } catch (e:AnalysisFailure) { throw e }
         catch (_:Exception) { throw AnalysisFailure("分析结果无法识别，请重试") }
     }
@@ -132,20 +167,32 @@ internal object FlashWire {
         require(children.size<=100 && (!child || (children.isEmpty() && repeat==null && start==null)))
         val item=Suggestion(title=title,notes=notes,longTerm=!child && (kind=="long" || due==null || start!=null),
             start=start,due=due,time=time,frequency=frequency,mask=mask,until=until,
-            children=children.map { parse(it as Map<*,*>,true) })
+            children=children.map { parse(it as Map<*,*>,true) },
+            labels=if(child) emptyList() else parseLabels(row),
+            minutes=if(child) null else parseMinutes(row))
         require(item.valid(child))
         return item
     }
 }
 
+internal data class Analysis(val tasks:List<Suggestion> = emptyList(),val command:Command?=null)
+
 internal fun interface Analyzer {
-    suspend fun analyze(memo:Memo):List<Suggestion>
+    suspend fun analyze(memo:Memo,commands:Boolean):Analysis
 }
 
 internal class DeepSeek(private val key:FlashKey):Analyzer {
-    override suspend fun analyze(memo:Memo):List<Suggestion> = withContext(Dispatchers.IO) {
+    override suspend fun analyze(memo:Memo,commands:Boolean):Analysis =
+        send(FlashWire.request(memo,ZonedDateTime.now(),commands)) { FlashWire.answer(it,commands) }
+
+    suspend fun refine(text:String):List<Amendment> = send(FlashWire.followUp(text)) {
+        try { FlashWire.edits(it) }
+        catch(_:Exception) { throw AnalysisFailure("请用序号说明要调整的任务") }
+    }
+
+    private suspend fun <T> send(body:String,parse:(String)->T):T=withContext(Dispatchers.IO) {
         val secret=try { key.read() } catch (_:Exception) { throw AnalysisFailure("请重新设置 API Key") }
-        val data=FlashWire.request(memo,ZonedDateTime.now()).toByteArray()
+        val data=body.toByteArray()
         val conn=URL("https://api.deepseek.com/chat/completions").openConnection() as HttpsURLConnection
         suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { Dispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext,Runnable { conn.disconnect() }) }
@@ -178,7 +225,7 @@ internal class DeepSeek(private val key:FlashKey):Analyzer {
                         }
                     }
                 }
-                if(continuation.isActive) continuation.resumeWith(Result.success(FlashWire.response(response)))
+                if(continuation.isActive) continuation.resumeWith(Result.success(parse(response)))
             } catch(e:Exception) {
                 if(continuation.isActive) continuation.resumeWith(Result.failure(
                     e as? AnalysisFailure ?: AnalysisFailure("网络连接失败，请重试")))

@@ -72,7 +72,14 @@ fun TodoTheme(content: @Composable () -> Unit) {
         )
     }
     MaterialTheme(
-        colorScheme = TodoColors,
+        colorScheme = if (!com.chimafok.todo.ui.Appearance.light) TodoColors else androidx.compose.material3.lightColorScheme(
+            primary=Color(0xFF326829),onPrimary=Color.White,secondary=Color(0xFF496544),
+            primaryContainer=Color(0xFFD5F2C5),onPrimaryContainer=Color(0xFF12340C),
+            secondaryContainer=Color(0xFFE1EEDB),onSecondaryContainer=Color(0xFF183818),
+            background=Color(0xFFF5F6F1),surface=Color.White,surfaceContainer=Color(0xFFF7F9F4),
+            onSurface=Color(0xFF19201D),onBackground=Color(0xFF19201D),onSurfaceVariant=Color(0xFF495448),
+            outline=Color(0xFF72816E),outlineVariant=Color(0xFFD4DCD1)
+        ),
         typography = typography,
         shapes = Shapes(
             small = RoundedCornerShape(10.dp),

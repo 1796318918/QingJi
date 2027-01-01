@@ -59,6 +59,8 @@ data class Plan(
     val monthMask:Int? = null,
     val branches:List<BranchDraft> = emptyList(),
     val remindParent:Boolean=true,
+    val labels:List<String>?=null,
+    val minutes:Int?=null,
 )
 
 fun Entry.onDay(day:LocalDate, today:LocalDate):Boolean {
@@ -71,9 +73,12 @@ fun Entry.onDay(day:LocalDate, today:LocalDate):Boolean {
         return task.dueDate?.isBefore(day) != true || day == today
     }
     val date = task.dueDate ?: today
-    return date == day || (day == today && date < day && task.status != TaskStatus.COMPLETED &&
-        seriesId == null && task.taskKind != "WEIGHT")
+    return date == day
 }
+
+fun Entry.isOverdueOnce(today:LocalDate):Boolean =
+    task.parentId == null && task.taskKind == "TODO" && seriesId == null && !repeating &&
+        task.status != TaskStatus.COMPLETED && task.dueDate?.isBefore(today) == true
 
 class Journal(private val db: TodoDatabase) {
     private val dao = db.dao()
@@ -141,7 +146,7 @@ class Journal(private val db: TodoDatabase) {
         val draft = TaskDraft(id, title.trim(), notes.trim(), categoryId = old?.categoryId ?: UNCATEGORIZED_ID,
             dueDate = first.takeUnless { plan.undated }, dueTime = time,
             startDate = plan.start, parentId = old?.parentId, zoneId = zone, expectedRevision = old?.revision,
-            status = old?.status ?: TaskStatus.OPEN, tagIds = dao.taskTagIds(id).toSet(),
+            status = old?.status ?: TaskStatus.OPEN, tagIds = plan.labels?.let { tagKeys(db,it) } ?: dao.taskTagIds(id).toSet(),
             recurrence = rule, expectedSeriesRevision = sid?.let { dao.series(it)?.revision },
             expectedOccurrenceRevisions = sid?.let { revisions(it) },
             reminders = if (repeating) null else if (!notify) emptyList() else listOf(
@@ -176,6 +181,11 @@ class Journal(private val db: TodoDatabase) {
                 }
                 tasks.syncParent(parent.id)
             }
+        }
+        plan.minutes?.let { minutes ->
+            require(minutes in 1..1440)
+            db.extras().put(Extra("estimate",saved,minutes.toString()))
+            if(repeating) db.extras().put(Extra("estimate",sid ?: id,minutes.toString()))
         }
         saved
     }

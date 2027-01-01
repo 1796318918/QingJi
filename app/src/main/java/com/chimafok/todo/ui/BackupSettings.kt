@@ -109,13 +109,13 @@ private fun RestoreBackupDialog(token:String,viewModel:TodoViewModel,files:Backu
                 val p=preview
                 LazyColumn(Modifier.weight(1f).testTag("backup_review_list"),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     item {
-                        Text(if (mode == RestoreMode.REPLACE.name) "将替换所有待办和体重记录" else "合并时优先保留较新的记录")
+                        Text(if (mode == RestoreMode.REPLACE.name) "将替换全部待办、备忘录、体重和扩展记录" else "合并时优先保留较新的记录")
                     }
                     if(p!=null) {
                         item { Column(Modifier.testTag(if(busy)"backup_recalculating" else "backup_ready"),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                             Text(tr(R.string.text_local_s_tasks_file_s_tasks_d4cce0, p.plan.localTaskCount, p.plan.fileTaskCount))
                             Text(tr(R.string.text_add_s_update_s_remove_s_3d41f3, p.plan.added, p.plan.changed, p.plan.removed))
-                            Text("恢复后 · ${p.plan.graph.rows("weights").size} 条体重 · ${p.plan.graph.rows("memos").size} 篇备忘录")
+                            Text("恢复后 · ${p.plan.graph.rows("weights").size} 条体重 · ${p.plan.graph.rows("memos").size} 篇备忘录 · ${p.plan.graph.rows("extra_records").size} 条扩展记录")
                             if(p.plan.sameNames>0)Text(tr(R.string.text_s_groups_of_categories_or_tags_1d5522, p.plan.sameNames))
                             if (p.plan.conflicts.isNotEmpty()) Text(tr(R.string.text_s_conflicts_choose_a_version_for_20aecd, p.plan.conflicts.size))
                         } }
@@ -166,7 +166,34 @@ private fun RestoreBackupDialog(token:String,viewModel:TodoViewModel,files:Backu
 private fun backupTime(value:Any?):String=(value as? Number)?.toLong()?.takeIf { it>0 }?.let {
     Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
 } ?: tr(R.string.text_unknown_4d8c1c)
-private fun backupSideSummary(g:BackupGraph):String = g.rows("memos").firstOrNull()?.let { "备忘录 · "+backupTime(it["updatedAt"]) } ?: g.rows("weights").firstOrNull()?.let {
+private fun extraSummary(row: BackupRow): String {
+    val value = row.text("value")
+    return when (row.text("kind")) {
+        "goal" -> kilograms(value.toInt()) + " kg"
+        "estimate" -> "$value 分钟"
+        "tagColor" -> "颜色 ${value.toInt()+1}"
+        "source" -> "备忘录 " + value.take(8)
+        "picks" -> (strictJson(value) as List<*>).joinToString("、") { it.toString().take(8) }.ifEmpty { "无重点" }
+        "slot" -> (strictJson(value) as Map<*, *>).let { "${it["day"]}  ${it["time"]}" }
+        "memo" -> (strictJson(value) as Map<*, *>).let {
+            buildList {
+                if (it["pinned"] == true) add("置顶")
+                if (it["favorite"] == true) add("收藏")
+                if (it["trashed"] == true) add("回收站")
+                addAll((it["tags"] as List<*>).map { tag -> "#$tag" })
+            }.joinToString(" · ").ifEmpty { "普通笔记" }
+        }
+        "focus" -> (strictJson(value) as Map<*, *>).let {
+            val slices=it["slices"] as List<*>
+            backupTime((slices.firstOrNull() as? List<*>)?.firstOrNull()) + " · ${slices.size} 段"
+        }
+        "template" -> (strictJson(value) as List<*>).joinToString("、",limit=3) { (it as Map<*, *>)["title"].toString() }
+        else -> value.take(64)
+    }
+}
+
+private fun backupSideSummary(g:BackupGraph):String = g.rows("extra_records").firstOrNull()?.let(::extraSummary)
+    ?: g.rows("memos").firstOrNull()?.let { "备忘录 · "+backupTime(it["updatedAt"]) } ?: g.rows("weights").firstOrNull()?.let {
     "${it.text("day")} · ${kilograms(it.int("tenths"))} kg"
 } ?: if(g.rows("settings").isNotEmpty())
     tr(R.string.text_completed_record_retention_s_a4cf43, g.rows("settings").single()["completedRetentionDays"]?.let { tr(R.string.text_s_days_5c0556, it) } ?: tr(R.string.text_forever_3e71cc)) +
@@ -181,6 +208,22 @@ private fun backupTaskDetail(r:BackupRow):String = "${r.text("title")}\n${status
 /** Keep text formatting lazy so opening a large series does not eagerly build every note string. */
 private fun backupDetails(source:String,g:BackupGraph):List<()->String> = buildList {
     add { source+"："+backupSideSummary(g) }
+    g.rows("extra_records").forEach { r ->
+        when (r.text("kind")) {
+            "template" -> (strictJson(r.text("value")) as List<*>).forEach { raw ->
+                val item=raw as Map<*, *>
+                add {
+                    listOf(item["title"], "${item["minutes"]} 分钟", item["time"], item["notes"])
+                        .joinToString("  ").trim()
+                }
+            }
+            "focus" -> focusSlices(listOf(Extra("focus",r.text("id"),r.text("value")))).forEach { slice ->
+                add { backupTime(slice.start)+"  →  "+backupTime(slice.end) }
+            }
+            "picks" -> (strictJson(r.text("value")) as List<*>).forEach { id -> add { id.toString() } }
+            "source" -> add { r.text("value") }
+        }
+    }
     g.rows("memos").forEach { r -> add { r.text("title")+"\n"+r.text("body").take(500) } }
     val categories=g.rows("categories").associate { it.text("id") to it.text("name") }
     val tags=g.rows("tags").associate { it.text("id") to it.text("name") }

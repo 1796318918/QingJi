@@ -12,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,15 +57,17 @@ internal fun ForegroundAlerts(epoch:Int,snack:SnackbarHostState) {
         }
     }
     LaunchedEffect(live?.token,epoch,lifecycle) {
-        val timer = live ?: return@LaunchedEffect
+        val timer = live?.takeIf { it.paused==0L } ?: return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             // Promotion may happen asynchronously. Read the actual flag, never infer it from posting.
             for (wait in listOf(1200L,3500L)) {
                 delay(wait)
                 runCatching { runtime.alerts.syncTimer() }
             }
-            delay((timer.until-System.currentTimeMillis()).coerceAtLeast(0))
-            runtime.alerts.stopTimer(timer.token)
+            if(timer.mode!=FocusMode.STOPWATCH) {
+                delay((timer.until-System.currentTimeMillis()).coerceAtLeast(0))
+                runtime.alerts.stopTimer(timer.token)
+            }
         }
     }
 }
@@ -217,14 +220,15 @@ internal fun TimerEditor(entry:Entry,epoch:Int,busy:Boolean,start:(Long)->Unit) 
         if (Build.VERSION.SDK_INT >= 36 && !alerts.canPromote()) {
             Pill("允许实时动态") { alerts.settings(live=true) }
         }
-        Pill(if (timer==null) "开始倒计时" else "替换当前倒计时",true,Modifier.fillMaxWidth()) {
+        if(timer!=null) Text("已有计时，请先结束",color=Muted)
+        else Pill("开始倒计时",true,Modifier.fillMaxWidth()) {
             if (!busy) start(if (minutes==0 && deadline!=null) deadline else System.currentTimeMillis()+minutes*60_000L)
         }
     }
 }
 
 @Composable
-internal fun CountdownBar(entries:List<Entry>) {
+internal fun CountdownBar(entries:List<Entry>,open:()->Unit={}) {
     val alerts = ReminderRuntime.alerts
     val timer by alerts.clock.collectAsStateWithLifecycle()
     val session by alerts.session.collectAsStateWithLifecycle()
@@ -234,20 +238,30 @@ internal fun CountdownBar(entries:List<Entry>) {
             if (session==null) Text("提醒已暂停",color=Muted,fontSize=15.sp,modifier=Modifier.padding(top=6.dp))
             else Spacer(Modifier.height(4.dp))
         } else {
-            val seconds by produceState(0L,live.token) {
-                while (isActive) {
-                    value = ((live.until - System.currentTimeMillis() + 999) / 1000).coerceAtLeast(0)
-                    if (value==0L) break
-                    delay(1000)
+            val lifecycle=LocalLifecycleOwner.current.lifecycle
+            val watch=live.mode==FocusMode.STOPWATCH
+            fun read()=if(watch) live.elapsed()/1000 else (live.left()+999)/1000
+            val seconds by produceState(read(),live.token,lifecycle) {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    while(isActive) {
+                        value=read()
+                        if((!watch && value==0L) || live.paused>0) break
+                        delay(1000)
+                    }
                 }
             }
             val name = entries.firstOrNull { it.task.id == live.taskId }?.task?.title ?: "专注中"
-            Row(Modifier.fillMaxWidth().padding(top=12.dp).background(Panel,Soft).padding(16.dp),
+            Row(Modifier.fillMaxWidth().padding(top=12.dp).clip(Soft).background(Panel).tap(action=open).padding(16.dp),
                 verticalAlignment=Alignment.CenterVertically) {
                 Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)) {
                     Text(name,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=17.sp)
-                    Rolling(String.format(Locale.ROOT,"%02d:%02d",seconds/60,seconds%60),size=28,color=Lime)
+                    Rolling(clockDigits(seconds),size=28,color=Lime)
                     Text(when {
+                        live.paused>0 -> "已暂停"
+                        live.mode==FocusMode.BREAK -> "休息中"
+                        live.mode==FocusMode.STOPWATCH -> "正计时"
+                        live.mode==FocusMode.POMODORO -> "番茄 · 第 ${live.round} 轮"
+                        live.local -> "应用内计时"
                         live.promoted -> "系统已提升显示"
                         live.requested -> "已请求实时动态"
                         else -> "普通计时通知"

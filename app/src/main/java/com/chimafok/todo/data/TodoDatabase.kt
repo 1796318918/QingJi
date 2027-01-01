@@ -122,9 +122,10 @@ interface TodoDao {
 }
 
 @Database(entities = [TaskEntity::class, CategoryEntity::class, TagEntity::class, TaskTagEntity::class,
-    RecurringSeriesEntity::class, SeriesRuleEntity::class, SeriesTagEntity::class, OccurrenceEntity::class, ReminderEntity::class, ScheduleOutboxEntity::class, SeriesReminderEntity::class, ReminderOverrideEntity::class, RetentionPolicyEntity::class, RetentionAnchorEntity::class, PurgeCancellationEntity::class, NoteImageEntity::class, Weight::class, Memo::class], version = 14, exportSchema = true)
+    RecurringSeriesEntity::class, SeriesRuleEntity::class, SeriesTagEntity::class, OccurrenceEntity::class, ReminderEntity::class, ScheduleOutboxEntity::class, SeriesReminderEntity::class, ReminderOverrideEntity::class, RetentionPolicyEntity::class, RetentionAnchorEntity::class, PurgeCancellationEntity::class, NoteImageEntity::class, Weight::class, Memo::class, Extra::class], version = 15, exportSchema = true)
 @TypeConverters(TodoConverters::class)
 abstract class TodoDatabase : RoomDatabase() {
+    abstract fun extras(): ExtraDao
     abstract fun memos(): MemoDao
     abstract fun journal(): JournalDao
     abstract fun noteImages(): NoteImageDao
@@ -137,10 +138,16 @@ abstract class TodoDatabase : RoomDatabase() {
     companion object {
         fun create(context: Context, name: String = "todo.db"): TodoDatabase =
             Room.databaseBuilder(context.applicationContext, TodoDatabase::class.java, name)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
                 .addCallback(seedCallback())
                 // No destructive migration fallback: future versions must provide a migration.
                 .build()
+
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE extra_records (kind TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(kind, id))")
+            }
+        }
 
         val MIGRATION_13_14 = object : Migration(13,14) {
             override fun migrate(db:SupportSQLiteDatabase) {

@@ -34,3 +34,14 @@ signing.properties
 *.idsig
 *.hprof
 __pycache__/
+
+# Local handover only
+onlyagents.md
+ONLYAGENTS.md
+.private/
+*.keystore
+*.jks
+*.enc
+*.pem
+*.p12
+.env*

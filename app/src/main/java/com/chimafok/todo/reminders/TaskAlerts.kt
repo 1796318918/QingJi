@@ -16,6 +16,9 @@ import java.time.*
 import java.time.format.DateTimeFormatter
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** Two independent system channels. No custom RemoteViews, overlays or OEM extras. */
 class TaskAlerts(private val app: Context, private val db: TodoDatabase) : ReminderGateway {
@@ -282,48 +285,150 @@ class TaskAlerts(private val app: Context, private val db: TodoDatabase) : Remin
     }
 
     data class Countdown(val taskId:String,val revision:Long,val until:Long,val token:String,
-                         val requested:Boolean,val promoted:Boolean)
+                         val requested:Boolean,val promoted:Boolean,
+                         val duration:Long=0L,val paused:Long=0L,val local:Boolean=false,
+                         val sessionId:String=token,val mode:FocusMode=FocusMode.COUNTDOWN,val round:Int=1,
+                         val start:Long=System.currentTimeMillis(),val slices:List<Pair<Long,Long>> = emptyList()) {
+        fun left(now:Long=System.currentTimeMillis())=if(paused>0) paused else (until-now).coerceAtLeast(0L)
+        private fun active(now:Long)=if(paused>0 || start==0L) 0L else (minOf(now,until)-start).coerceAtLeast(0)
+        fun elapsed(now:Long=System.currentTimeMillis())=slices.sumOf { it.second-it.first }+active(now)
+        fun seal(now:Long):Countdown {
+            val active=active(now)
+            return copy(start=0,slices=if(active>0) slices+(start to start+active) else slices)
+        }
+        val breakMinutes get()=if(round%4==0) 15 else 5
+    }
+
+    val finished=MutableStateFlow<Countdown?>(null)
+    private val writer=CoroutineScope(Dispatchers.IO+SupervisorJob())
+    private val saving=Mutex()
+
+    // Keep the running snapshot outside backups. A terminal transition replaces it with
+    // an outbox entry in the same edit. Retrying the Room upsert uses the same session id.
+    private fun saveActive(timer:Countdown) {
+        prefs.edit().putString("focus",timer.runningJson()).apply()
+        finished.value=null
+        clock.value=timer
+        if(timer.local) runCatching { notices.cancel(TIMER_ID) }
+    }
+
+    suspend fun flushFocus()=withContext(Dispatchers.IO) {
+        saving.withLock {
+            for((key,value) in prefs.all) if(key.startsWith("focus.pending.") && value is String) {
+                db.extras().put(Extra("focus",key.removePrefix("focus.pending."),value))
+                prefs.edit().remove(key).apply()
+            }
+        }
+    }
+
+    private fun retryFocus() {
+        writer.launch { runCatching { flushFocus() } }
+    }
+
+    @Synchronized fun pauseTimer(token:String) {
+        val live=clock.value?.takeIf { it.token==token && it.paused==0L } ?: return
+        val now=System.currentTimeMillis()
+        val left=if(live.mode==FocusMode.STOPWATCH) 1L else live.left(now)
+        if(live.mode!=FocusMode.STOPWATCH && left<1000) return stopTimer(token)
+        saveActive(live.seal(now).copy(token=UUID.randomUUID().toString(),paused=left,local=true,promoted=false,requested=false))
+    }
 
     fun canPromote() = Build.VERSION.SDK_INT >= 36 && runCatching { notices.canPostPromotedNotifications() }.getOrDefault(false)
 
-    /** User-started sessions only. Android runs the chronometer and expires it without wakeups. */
-    @Synchronized fun startTimer(task: TaskEntity,until:Long): Countdown {
-        ensureChannel(TIMER)
-        check(enabled(TIMER)) { "请允许倒计时通知" }
-        val remaining = until - System.currentTimeMillis()
-        require(remaining in 1000L..86_400_000L && task.status != TaskStatus.COMPLETED && task.deletedAt == null)
-        val token = UUID.randomUUID().toString()
-        val finish = Instant.ofEpochMilli(until).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))
+    /** User-started sessions only. Android runs the chronometer without wakeups. */
+    @Synchronized fun startTimer(task:TaskEntity,until:Long,total:Long=0L,
+                                 mode:FocusMode=FocusMode.COUNTDOWN,round:Int=1,resumeToken:String?=null,
+                                 replace:Boolean=true):Countdown {
+        val old=clock.value
+        check(replace || resumeToken!=null || old==null || old.left()==0L) { "已有计时，请先结束" }
+        val previous=if(resumeToken==null) null else requireNotNull(old?.takeIf {
+            it.token==resumeToken && it.paused>0 && task.id==it.taskId && task.revision==it.revision && it.mode==mode
+        })
+        val now=System.currentTimeMillis()
+        val stopwatch=mode==FocusMode.STOPWATCH
+        // Durations begin here, after the task lookup. Only an absolute deadline includes that delay.
+        val deadline=when {
+            stopwatch -> Long.MAX_VALUE
+            previous!=null -> now+previous.paused
+            total>0 -> now+total
+            else -> until
+        }
+        val remaining=deadline-now
+        require((stopwatch || remaining in 1000L..86_400_000L) && task.status!=TaskStatus.COMPLETED && task.deletedAt==null)
+        val token=UUID.randomUUID().toString()
+        val duration=if(stopwatch) 0L else previous?.duration ?: maxOf(total,remaining)
+        val next=Countdown(task.id,task.revision,deadline,token,false,false,duration,
+            sessionId=previous?.sessionId ?: token,mode=mode,round=previous?.round ?: round,start=now,slices=previous?.slices.orEmpty())
+        if(previous==null && old!=null) stopTimer(old.token,present=false)
+        val notify=runCatching { ensureChannel(TIMER); enabled(TIMER) }.getOrDefault(false)
+        if(!notify) return next.copy(local=true).also(::saveActive)
+        val label=when(mode) {
+            FocusMode.STOPWATCH -> "正计时"
+            FocusMode.BREAK -> "休息中"
+            FocusMode.POMODORO -> "番茄 · 第 ${next.round} 轮"
+            else -> "专注中"
+        }
+        val info=if(stopwatch) label else {
+            val finish=Instant.ofEpochMilli(deadline).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))
+            "$label · $finish 结束"
+        }
         fun build(request:Boolean,tint:Boolean=false) = base(TIMER,task).setCategory(NotificationCompat.CATEGORY_STATUS)
             .setColorized(tint)
-            .setContentText("专注中 · $finish 结束").setSilent(true).setOngoing(true)
-            .setWhen(until).setShowWhen(true).setUsesChronometer(true).setChronometerCountDown(true)
-            .setTimeoutAfter(remaining).setShortCriticalText("专注中")
+            .setContentText(info).setSilent(true).setOngoing(true)
+            .setWhen(if(stopwatch) now-next.elapsed(now) else deadline)
+            .setShowWhen(true).setUsesChronometer(true).setChronometerCountDown(!stopwatch)
+            .setTimeoutAfter(if(stopwatch) 0L else remaining).setShortCriticalText(if(mode==FocusMode.BREAK) "休息中" else "专注中")
             .setRequestPromotedOngoing(request)
             .setDeleteIntent(broadcast("STOP",task.id,token))
             .addAction(0,"结束",broadcast("STOP",task.id,token))
             .addExtras(android.os.Bundle().apply {
                 putString("q.task",task.id); putLong("q.rev",task.revision); putString("q.token",token)
-                putLong("q.until",until); putBoolean("q.requested",request)
+                putBoolean("q.localSnapshot",true)
+                putLong("q.until",deadline); putLong("q.duration",duration); putBoolean("q.requested",request)
             }).build()
-        val notification = liveCandidate(::build)
-        notices.notify(TIMER_ID,notification)
-        return Countdown(task.id,task.revision,until,token,notification.extras.getBoolean("q.requested"),false).also { clock.value = it }
+        val notification=runCatching {
+            liveCandidate(::build).also { notices.notify(TIMER_ID,it) }
+        }.getOrElse { return next.copy(local=true).also(::saveActive) }
+        return next.copy(requested=notification.extras.getBoolean("q.requested")).also(::saveActive)
     }
 
     @Synchronized fun syncTimer() {
-        val n = notices.activeNotifications.firstOrNull { it.id == TIMER_ID }?.notification
-        val e = n?.extras
-        if (n == null || e == null || !e.containsKey("q.token")) { clock.value = null; return }
-        if (e.getLong("q.until") <= System.currentTimeMillis()) { notices.cancel(TIMER_ID); clock.value=null; return }
-        clock.value = Countdown(e.getString("q.task").orEmpty(),e.getLong("q.rev"),e.getLong("q.until"),
-            e.getString("q.token").orEmpty(),e.getBoolean("q.requested"),
-            Build.VERSION.SDK_INT >= 36 && n.flags and Notification.FLAG_PROMOTED_ONGOING != 0)
+        if(prefs.all.keys.any { it.startsWith("focus.pending.") }) retryFocus()
+        val raw=prefs.getString("focus",null)
+        val saved=raw?.let { runCatching { readRunningClock(it) }.getOrNull() }
+        val n=if(saved?.local==true) null else runCatching {
+            notices.activeNotifications.firstOrNull { it.id==TIMER_ID }?.notification
+        }.getOrNull()
+        val promoted=n!=null && Build.VERSION.SDK_INT>=36 && n.flags and Notification.FLAG_PROMOTED_ONGOING!=0
+        val e=n?.extras
+        // 1.x timer with a notification but no durable snapshot.
+        val live=saved?.copy(promoted=promoted && e?.getString("q.token")==saved.token)
+            ?: if(e!=null && e.containsKey("q.token") && !e.getBoolean("q.localSnapshot") &&
+                e.getString("q.token")!=prefs.getString("focus.legacyToken",null)) {
+            Countdown(e.getString("q.task").orEmpty(),e.getLong("q.rev"),e.getLong("q.until"),
+                e.getString("q.token").orEmpty(),e.getBoolean("q.requested"),promoted,
+                e.getLong("q.duration",e.getLong("q.until")-System.currentTimeMillis()))
+        } else null
+        // Migrate once. Subsequent foreground checks must not restart the recorded slice.
+        if(live!=null && (saved==null || raw?.contains("\"sessionId\"")!=true)) {
+            prefs.edit().putString("focus",live.runningJson()).putString("focus.legacyToken",live.token).apply()
+        }
+        clock.value=live
+        if(live!=null && live.left()==0L) stopTimer(live.token)
+        else if(live==null && raw!=null) prefs.edit().remove("focus").apply()
     }
-    @Synchronized fun stopTimer(token:String? = null) {
-        if (token != null && clock.value?.token != token) return
-        notices.cancel(TIMER_ID)
-        clock.value = null
+
+    @Synchronized fun stopTimer(token:String?=null,present:Boolean=token!=null) {
+        if(token!=null && clock.value?.token!=token) return
+        val ended=clock.value?.seal(System.currentTimeMillis())
+        val change=prefs.edit().remove("focus")
+        val record=ended?.takeIf { it.mode!=FocusMode.BREAK && it.slices.isNotEmpty() }
+        if(record!=null) change.putString("focus.pending."+record.sessionId,record.snapshotJson().toString())
+        change.apply()
+        if(record!=null) retryFocus()
+        runCatching { notices.cancel(TIMER_ID) }
+        finished.value=if(present) ended else null
+        clock.value=null
     }
 
     fun settings(channel:String? = null, exact:Boolean = false, live:Boolean = false) {

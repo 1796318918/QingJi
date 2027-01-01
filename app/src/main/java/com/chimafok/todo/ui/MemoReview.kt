@@ -50,10 +50,10 @@ internal fun ReviewPage(model:MemoWorkspace,review:Review,added:(String,Int)->Un
         }
         if(check) model.revise(next) else model.select(next)
     }
-    Column(Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal=20.dp,vertical=16.dp)) {
+    Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding().padding(horizontal=20.dp,vertical=16.dp)) {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
             BackCircle { model.back() }
-            Text("提取待办",Modifier.weight(1f).padding(start=12.dp),fontSize=24.sp,fontWeight=FontWeight.Bold)
+            Text(if(model.manual) "选区转待办" else "提取待办",Modifier.weight(1f).padding(start=12.dp),fontSize=24.sp,fontWeight=FontWeight.Bold)
             Text(if(all) "全不选" else "全选",Modifier.clip(CircleShape).tap {
                 model.select(rows.map { it.copy(selected=!all,children=it.children.map { c -> c.copy(selected=!all) }) })
             }.padding(12.dp),color=Lime,fontSize=16.sp)
@@ -61,19 +61,19 @@ internal fun ReviewPage(model:MemoWorkspace,review:Review,added:(String,Int)->Un
         Row(Modifier.padding(top=18.dp,bottom=14.dp),verticalAlignment=Alignment.CenterVertically,
             horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             Spark(Lime)
-            Text("DeepSeek Flash",fontSize=15.sp,color=Muted)
+            Text(if(model.manual) "选中文字" else "DeepSeek Flash",fontSize=15.sp,color=Muted)
             if(review.skipped>0) Text("·  已过滤 ${review.skipped} 项重复",color=Muted,fontSize=14.sp)
         }
         LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(12.dp),
             contentPadding=PaddingValues(bottom=16.dp)) {
-            items(rows,key={it.id}) { root ->
+            itemsIndexed(rows,key={_,row->row.id}) { index,root ->
                 var open by remember { mutableStateOf(true) }
                 Column(Modifier.fillMaxWidth().animateItem().clip(Soft).background(Panel)
                         .border(1.dp,if(root.selected) Lime.copy(.18f) else Subtle,Soft)
                         .padding(horizontal=8.dp,vertical=9.dp)) {
                     if(root.appendTo!=null) Text("追加至已有任务",Modifier.padding(start=14.dp,top=6.dp),color=Lime)
-                    SuggestionLine(root,false,open,{ open=!open },{ editing=root to false }) {
-                        replace(it)
+                    SuggestionLine(root,false,open,{ open=!open },{ editing=root to false },index+1) {
+                        replace(root.copy(selected=it.selected))
                     }
                     AnimatedVisibility(open && root.children.isNotEmpty()) {
                         Row(Modifier.padding(start=20.dp,bottom=3.dp).height(IntrinsicSize.Min)) {
@@ -92,8 +92,10 @@ internal fun ReviewPage(model:MemoWorkspace,review:Review,added:(String,Int)->Un
                 }
             }
         }
+        if(rows.any { it.pick && it.selected }) Text("确认后替换今日重点",color=Lime)
+        FollowUpField(model)
         model.error?.let { Text(it,Modifier.padding(bottom=10.dp),color=Lime) }
-        val enabled=review.count>0 && !model.saving
+        val enabled=review.count>0 && !model.busy && !model.saving && rows.count { it.selected && it.pick }<=3
         Box(Modifier.fillMaxWidth().height(58.dp).clip(CircleShape).background(if(enabled) Lime else Subtle)
             .then(if(enabled) Modifier.tap { model.confirm(added) } else Modifier),Alignment.Center) {
             Text(if(model.saving) "处理中…" else "确认添加 ${review.count} 项",fontSize=18.sp,
@@ -107,7 +109,7 @@ internal fun ReviewPage(model:MemoWorkspace,review:Review,added:(String,Int)->Un
 
 @Composable
 private fun SuggestionLine(item:Suggestion,child:Boolean,open:Boolean,expand:()->Unit,
-                           edit:()->Unit,change:(Suggestion)->Unit) {
+                           edit:()->Unit,ordinal:Int?=null,change:(Suggestion)->Unit) {
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
         Box(Modifier.size(46.dp).clip(CircleShape).tap(if (item.selected) "取消选择" else "选择") {
             change(item.copy(selected=!item.selected))
@@ -115,7 +117,7 @@ private fun SuggestionLine(item:Suggestion,child:Boolean,open:Boolean,expand:()-
         Column(Modifier.weight(1f).clip(Soft).tap { if (item.children.isNotEmpty()) expand() else edit() }
             .padding(vertical=10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically) {
-                Text(item.amount?.let { "体重  "+kilograms(it)+" kg" } ?: item.title,Modifier.weight(1f,fill=false),color=if(item.selected) Color.White else Muted,
+                Text((ordinal?.let { "$it  " } ?: "")+(item.amount?.let { "体重  "+kilograms(it)+" kg" } ?: item.title),Modifier.weight(1f,fill=false),color=if(item.selected) PaperText else Muted,
                     fontWeight=FontWeight.SemiBold,fontSize=if(child) 17.sp else 19.sp)
                 if(item.children.isNotEmpty()) Icon(if(open) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
                     if(open) "收起" else "展开",Modifier.size(21.dp),Muted)
@@ -123,9 +125,15 @@ private fun SuggestionLine(item:Suggestion,child:Boolean,open:Boolean,expand:()-
             item.scheduleLabel().takeIf { it.isNotBlank() }?.let {
                 Text(it,color=if(item.selected) Lime else Muted,fontSize=15.sp)
             }
+            val extra=buildList {
+                if(item.pick) add("今日重点")
+                item.minutes?.let { add("$it 分钟") }
+                addAll(item.labels.map { "#$it" })
+            }
+            if(extra.isNotEmpty()) Text(extra.joinToString("  "),color=Lime,fontSize=15.sp)
             if(item.notes.isNotBlank()) Text(item.notes,maxLines=3,color=Muted,fontSize=15.sp)
-            item.prior?.let { Text("覆盖原记录 "+kilograms(it.tenths)+" kg",color=Color(0xFFFFC483)) }
-            item.similar?.let { Text("可能重复 · "+it,color=Color(0xFFFFC483),fontSize=15.sp) }
+            item.prior?.let { Text("覆盖原记录 "+kilograms(it.tenths)+" kg",color=tone(0xFFFFC483,0xFF955310)) }
+            item.similar?.let { Text("可能重复 · "+it,color=tone(0xFFFFC483,0xFF955310),fontSize=15.sp) }
         }
         if (item.appendTo==null) IconButton(edit) { Icon(Icons.Default.Edit,"编辑建议",Modifier.size(19.dp),Muted) }
     }
@@ -136,11 +144,13 @@ private fun SuggestionEditor(initial:Suggestion,child:Boolean,close:()->Unit,sav
     var item by remember { mutableStateOf(initial) }
     var calendar by remember { mutableIntStateOf(0) }
     var clock by remember { mutableStateOf(false) }
+    var tags by remember { mutableStateOf(false) }
+    var duration by remember { mutableStateOf(false) }
     val today=LocalDate.now()
     val session by com.chimafok.todo.reminders.ReminderRuntime.alerts.session.collectAsState()
     val valid=item.valid(child)
     ModalBottomSheet(onDismissRequest=close,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
-        containerColor=Panel,contentColor=Color.White) {
+        containerColor=Panel,contentColor=PaperText) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=22.dp)
             .padding(bottom=28.dp).imePadding(),verticalArrangement=Arrangement.spacedBy(13.dp)) {
             if(initial.amount!=null) {
@@ -171,6 +181,13 @@ private fun SuggestionEditor(initial:Suggestion,child:Boolean,close:()->Unit,sav
                     if((item.longTerm || child) && item.due!=null) ({ item=item.copy(due=null,start=null,time=null) }) else null) { calendar=2 }
                 if(child || item.due!=null) ClearableChip(item.time?.toString() ?: "时间","清除时间",
                     if(item.time!=null) ({ item=item.copy(time=null) }) else null) { clock=true }
+                if(!child) {
+                    Pill(item.minutes?.let { "$it 分钟" } ?: "用时",item.minutes!=null) { duration=true }
+                    Pill(item.labels.takeIf { it.isNotEmpty() }?.joinToString(" ") { "#$it" } ?: "标签",
+                        item.labels.isNotEmpty()) { tags=true }
+                    if(item.pick || (item.children.isEmpty() && (item.due==today || item.longTerm)))
+                        Pill("今日重点",item.pick) { item=item.copy(pick=!item.pick) }
+                }
                 if(item.time!=null && session!=null)
                     Pill(if(item.remind) "到点提醒 ✓" else "到点提醒",item.remind) { item=item.copy(remind=!item.remind) }
             }
@@ -203,5 +220,7 @@ private fun SuggestionEditor(initial:Suggestion,child:Boolean,close:()->Unit,sav
         item=when(calendar) { 1->item.copy(start=d); 2->item.copy(due=d); else->item.copy(until=d) }
         calendar=0
     }
+    if(tags) LabelPicker(item.labels,{tags=false},previewOnly=true) { item=item.copy(labels=it);tags=false }
+    if(duration) EstimatePicker(item.minutes ?: 25,{duration=false}) { item=item.copy(minutes=it);duration=false }
     if (clock) TodoTimePicker(item.time ?: LocalTime.of(9,0),{clock=false}) { item=item.copy(time=it); clock=false }
 }

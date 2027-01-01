@@ -24,6 +24,7 @@ import com.chimafok.todo.data.Entry
 import com.chimafok.todo.data.Plan
 import com.chimafok.todo.data.BranchDraft
 import com.chimafok.todo.data.Weight
+import com.chimafok.todo.data.taskLabels
 import com.chimafok.todo.domain.*
 import com.chimafok.todo.reminders.ReminderRuntime
 import java.time.*
@@ -106,6 +107,18 @@ internal fun QuickEditor(entry: Entry?, initial: LocalDate, today: LocalDate, bu
     val focus = remember { FocusRequester() }
     val weekdays = DayOfWeek.entries.filter { mask and (1 shl it.ordinal) != 0 }.toSet()
     val undated = longTerm && duration==0
+    var minutes by rememberSaveable { mutableStateOf<Int?>(null) }
+    var labels by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
+    var tagsOpen by remember { mutableStateOf(false) }
+    var durationOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(task?.id) {
+        if(task!=null) {
+            val loaded=taskLabels(db)[task.id].orEmpty()
+            if(labels==null) labels=ArrayList(loaded)
+            val estimate=db.extras().get("estimate",task.id) ?: entry?.seriesId?.let { db.extras().get("estimate",it) }
+            if(minutes==null) minutes=estimate?.value?.toIntOrNull()
+        }
+    }
     val actualTime = time.takeUnless { undated }
     val hasTime = actualTime != null || (!weight && branches.any { it.time!=null })
     val rangeOk = (!longTerm || duration!=2 || start<=day) && (frequency==null || until?.isBefore(day)!=true)
@@ -120,7 +133,8 @@ internal fun QuickEditor(entry: Entry?, initial: LocalDate, today: LocalDate, bu
                 session?.takeIf { hasTime && notify==true },
                 Plan(longTerm,start.takeIf { longTerm && duration==2 },undated,until.takeIf { frequency!=null },
                     monthMask.takeIf { frequency==RecurrenceFrequency.MONTHLY && !legacyMonth },
-                    if (weight) emptyList() else branches.map { if (longTerm) it else it.copy(date=null) }))
+                    if (weight) emptyList() else branches.map { if (longTerm) it else it.copy(date=null) },
+                    labels=labels?.takeUnless { weight },minutes=minutes?.takeUnless { weight }))
         }
     }
     var automatic by rememberSaveable { mutableStateOf(task==null && !presetLong) }
@@ -166,23 +180,29 @@ internal fun QuickEditor(entry: Entry?, initial: LocalDate, today: LocalDate, bu
         }
         BasicTextField(prompt,{ if(it.length<=200000) prompt=it },
             Modifier.fillMaxWidth().focusRequester(focus).padding(vertical=12.dp),
-            readOnly=model.busy,maxLines=4,textStyle=TextStyle(Color.White,24.sp,fontWeight=FontWeight.Medium),
+            readOnly=model.busy,maxLines=4,textStyle=TextStyle(PaperText,24.sp,fontWeight=FontWeight.Medium),
             cursorBrush=SolidColor(Lime),decorationBox={ inner ->
-                Box { if(prompt.isEmpty()) Text("想做什么？",color=Muted,fontSize=24.sp); inner() }
+                Box { if(prompt.isEmpty()) Text("记一件事，或问问清单…",color=Muted,fontSize=24.sp); inner() }
             })
         LaunchedEffect(Unit) { focus.requestFocus() }
+        AnimatedVisibility(prompt.isEmpty() && !model.busy) {
+            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                for(example in listOf("今天先做什么","查找实验课任务","这周还有什么没做")) Pill(example) { prompt=example }
+            }
+        }
         model.error?.let { Text(it,color=Lime) }
-        Pill(if(model.busy) "取消生成" else "生成",prompt.isNotBlank(),Modifier.fillMaxWidth()) {
+        Pill(if(model.busy) "取消" else "解析",prompt.isNotBlank(),Modifier.fillMaxWidth()) {
             if(model.busy) model.cancel()
             else if(prompt.isNotBlank()) {
-                if(model.key.configured()) generate() else config=true
+                if(model.key.configured() || com.chimafok.todo.memo.localCommand(prompt)!=null) generate() else config=true
             }
         }
         if(config) KeyDialog(model.key,true,true) { config=false; if(it) generate() }
+        model.operation?.let { CommandReview(model,it,imported) }
         model.review?.let { result ->
             androidx.compose.ui.window.Dialog(onDismissRequest={model.back()},
                 properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false)) {
-                Surface(Modifier.fillMaxSize(),color=Ink,contentColor=Color.White) {
+                Surface(Modifier.fillMaxSize(),color=Ink,contentColor=PaperText) {
                     ReviewPage(model,result) { _,count -> imported(count) }
                 }
             }
@@ -192,7 +212,7 @@ internal fun QuickEditor(entry: Entry?, initial: LocalDate, today: LocalDate, bu
     AnimatedVisibility(!weight, enter = expandVertically(bounce()) + fadeIn(), exit = shrinkVertically(bounce()) + fadeOut()) {
         BasicTextField(title, { if (it.length <= 200) title = it },
             Modifier.fillMaxWidth().focusRequester(focus).testTag("taskTitle").padding(vertical = 12.dp),
-            singleLine = true, textStyle = TextStyle(Color.White, 24.sp, fontWeight = FontWeight.Medium),
+            singleLine = true, textStyle = TextStyle(PaperText, 24.sp, fontWeight = FontWeight.Medium),
             cursorBrush = SolidColor(Lime), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { commit() }),
             decorationBox = { inner -> Box { if (title.isEmpty()) Text("想做什么？", color = Muted, fontSize = 24.sp); inner() } })
@@ -245,8 +265,17 @@ internal fun QuickEditor(entry: Entry?, initial: LocalDate, today: LocalDate, bu
                 }
             }
         }
+        if (!weight) {
+            Pill(minutes?.let { "$it 分钟" } ?: "用时",minutes!=null) { keyboard?.hide(); durationOpen=true }
+            Pill(labels?.takeIf { it.isNotEmpty() }?.let { "# "+it.first().take(8)+(if(it.size>1) " +"+(it.size-1) else "") } ?: "标签",!labels.isNullOrEmpty()) {
+                keyboard?.hide(); tagsOpen=true
+            }
+            if(task==null) TemplateLibrary(day,imported)
+        }
         if (!noteOpen) Pill("备注") { noteOpen=true }
     }
+    if(tagsOpen) LabelPicker(labels.orEmpty(),{ tagsOpen=false }) { labels=ArrayList(it);tagsOpen=false }
+    if(durationOpen) EstimatePicker(minutes ?: 25,{durationOpen=false}) { minutes=it;durationOpen=false }
     if (calendar==1) TodoDatePicker(start,{ calendar=0 }) { start=it; calendar=0 }
     if (calendar==2) TodoDatePicker(until ?: day.plusDays(6),{ calendar=0 }) { until=it; calendar=0 }
     AnimatedVisibility(!rangeOk) { Text("结束日期不能早于开始日期",color=MaterialTheme.colorScheme.error) }

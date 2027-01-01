@@ -51,6 +51,8 @@ class CountdownUiTest {
         ui.onNodeWithText("开始倒计时").performClick()
         ui.waitUntil(8000) { ui.onAllNodes(isRoot()).fetchSemanticsNodes().size == 1 && alerts.clock.value != null }
         ui.mainClock.advanceTimeBy(700)
+        ui.onNodeWithContentDescription("返回").performClick()
+        ui.mainClock.advanceTimeBy(700)
         ui.onNodeWithText("普通计时通知").assertIsDisplayed()
         ui.runOnIdle { captureUi("focus",ui.activity.window.decorView) }
         assertEquals(1,manager.allNotifications.size)
