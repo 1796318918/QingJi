@@ -1,0 +1,14 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_panel" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:background="@drawable/widget_night" android:paddingHorizontal="14dp" android:paddingVertical="10dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="36dp" android:gravity="center_vertical">
+        <TextView android:id="@+id/widget_day" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+            android:singleLine="true" android:text="今日安排" android:textSize="18sp" android:textStyle="bold" android:textColor="#FFFFFF"/>
+        <TextView android:id="@+id/widget_count" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="时间轴   ›" android:textSize="15sp" android:textColor="#C4FA70"/>
+    </LinearLayout>
+    <TextView android:id="@+id/widget_summary" android:layout_width="match_parent" android:layout_height="0dp"
+        android:layout_weight="1" android:gravity="center_vertical" android:text="安排今天  ↗" android:textSize="17sp" android:textColor="#C4FA70"/>
+    <LinearLayout android:id="@+id/widget_items" android:layout_width="match_parent" android:layout_height="0dp"
+        android:layout_weight="1" android:orientation="vertical" android:visibility="gone"/>
+</LinearLayout>

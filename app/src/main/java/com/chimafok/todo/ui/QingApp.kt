@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -34,11 +35,6 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.*
 
-internal val Lime = Color(0xFFC4FA70)
-internal val Ink = Color(0xFF0D0D0F)
-internal val Panel = Color(0xFF1B1B1F)
-internal val Muted = Color(0xFFADAEB6)
-internal val Subtle = Color(0xFF2A2A30)
 internal val Soft = RoundedCornerShape(24.dp)
 internal val dateFmt = DateTimeFormatter.ofPattern("M月d日 · E", Locale.CHINA)
 internal fun <T> bounce() = spring<T>(dampingRatio = .76f, stiffness = 540f)
@@ -58,7 +54,7 @@ internal fun Modifier.tap(label: String? = null, action: () -> Unit) = composed 
 @Composable
 internal fun Pill(text: String, selected: Boolean = false, modifier: Modifier = Modifier, click: () -> Unit) {
     val bg by animateColorAsState(if (selected) Lime else Subtle, label = "pill")
-    val fg by animateColorAsState(if (selected) Ink else Color.White, label = "label")
+    val fg by animateColorAsState(if (selected) Ink else PaperText, label = "label")
     Box(modifier.clip(CircleShape).background(bg).tap(action = click)
         .heightIn(min = 48.dp).padding(horizontal = 15.dp), contentAlignment = Alignment.Center) {
         Text(text, fontSize = 15.sp, color = fg, fontWeight = FontWeight.Medium)
@@ -66,7 +62,7 @@ internal fun Pill(text: String, selected: Boolean = false, modifier: Modifier = 
 }
 
 @Composable
-internal fun Rolling(value: String, modifier: Modifier = Modifier, size: Int = 24, color: Color = Color.White) {
+internal fun Rolling(value: String, modifier: Modifier = Modifier, size: Int = 24, color: Color = PaperText) {
     AnimatedContent(value, modifier, transitionSpec = {
         (slideInVertically(bounce()) { it / 2 } + fadeIn(tween(160))) togetherWith
             (slideOutVertically { -it / 2 } + fadeOut(tween(120)))
@@ -86,6 +82,7 @@ private sealed interface Sheet {
 
 @Composable
 fun QingApp(vm: TodoViewModel) {
+    LaunchedEffect(Unit) { withContext(Dispatchers.Default) { Numerals.shapes } }
     val db = ReminderRuntime.database
     val journal = remember { Journal(db) }
     val loaded by remember { db.journal().entries() }.collectAsStateWithLifecycle(initialValue = null)
@@ -104,6 +101,9 @@ fun QingApp(vm: TodoViewModel) {
         }
     }
     var page by rememberSaveable { mutableIntStateOf(0) }
+    var trendPage by rememberSaveable { mutableIntStateOf(0) }
+    var widgetView by remember { mutableStateOf<String?>(null) }
+    var focusing by rememberSaveable { mutableStateOf(false) }
     val memos=vm.memos
     var sheet by remember { mutableStateOf<Sheet?>(if (vm.externalDocumentFlow) Sheet.Options else null) }
     var optionsOpen by rememberSaveable { mutableStateOf(false) }
@@ -114,6 +114,43 @@ fun QingApp(vm: TodoViewModel) {
     ForegroundAlerts(vm.foregroundEpoch,snack)
     var listVisit by rememberSaveable { mutableIntStateOf(0) }
     var highlight by remember { mutableStateOf<String?>(null) }
+    fun locate(id:String) {
+        memos.flush()
+        val visit=++listVisit
+        scope.launch {
+            val byId=db.journal().snapshot().associateBy { it.task.id }
+            if(visit!=listVisit) return@launch
+            val root=generateSequence(byId[id]) { byId[it.task.parentId] }.lastOrNull()?.task
+            if(root==null) {
+                snack.showSnackbar("找不到该任务")
+                return@launch
+            }
+            val date=if(root.taskKind!="LONG") root.dueDate ?: today
+                else root.completedAt?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate() }
+                    ?: maxOf(today,root.startDate ?: today)
+            chosen=date.takeUnless { it==today }
+            widgetView=null;page=0;highlight=id;listVisit++
+        }
+    }
+    LaunchedEffect(vm.widgetTarget,loaded!=null) {
+        val target=vm.widgetTarget ?: return@LaunchedEffect
+        if(loaded==null) return@LaunchedEffect
+        vm.widgetTarget=null
+        memos.flush();memos.cancel()
+        chosen=null;page=0;sheet=null;optionsOpen=false;highlight=null
+        widgetView=target.action
+        focusing=target.action=="FOCUS" || target.action=="PLAY"
+        listVisit++
+    }
+    LaunchedEffect(vm.widgetAdd) {
+        if(vm.widgetAdd) {
+            focusing=false
+            memos.flush(); memos.cancel()
+            widgetView=null;chosen=null; page=0; optionsOpen=false; listVisit++
+            sheet=Sheet.Edit(today)
+            vm.widgetAdd=false
+        }
+    }
     LaunchedEffect(vm.reminderTarget, loaded) {
         val target = vm.reminderTarget ?: return@LaunchedEffect
         val rows = loaded ?: return@LaunchedEffect
@@ -123,17 +160,20 @@ fun QingApp(vm: TodoViewModel) {
         val root = generateSequence(task) { it.parentId?.let { id -> map[id]?.task } }.lastOrNull()
         val date = if (root?.taskKind == "LONG") maxOf(today,root.startDate ?: today) else root?.dueDate ?: today
         chosen = date.takeUnless { it == today }
+        focusing=false
         memos.flush()
         memos.cancel()
         page = 0
         optionsOpen = false
         sheet = if (target.weigh && task?.taskKind == "WEIGHT") Sheet.Measure(date) else null
         listVisit++
+        widgetView=null
         highlight = task?.id
         vm.dismissReminderDetail()
     }
     LaunchedEffect(listVisit) {
-        if (highlight != null) { delay(1650); highlight = null }
+        if(widgetView!=null) { withFrameNanos { }; widgetView=null }
+        if (highlight != null) { delay(2100); highlight = null }
     }
     BackHandler(sheet == null && (page!=0 || chosen != null)) {
         if (page!=0) page=0 else chosen = null
@@ -154,18 +194,33 @@ fun QingApp(vm: TodoViewModel) {
             TaskRepository(db).setStatus(task.id, task.revision,
                 if (task.status != TaskStatus.COMPLETED) TaskStatus.COMPLETED
                 else if (task.categoryId == ASSIGNMENTS_ID) TaskStatus.NOT_STARTED else TaskStatus.OPEN)
+            if(task.status!=TaskStatus.COMPLETED) {
+                val updated=db.dao().task(task.id)
+                scope.launch {
+                    snack.currentSnackbarData?.dismiss()
+                    if(updated?.status==TaskStatus.COMPLETED &&
+                        snack.showSnackbar("已完成","撤销",duration=SnackbarDuration.Short)==SnackbarResult.ActionPerformed) {
+                        change { TaskRepository(db).setStatus(task.id,updated.revision,task.status) }
+                    }
+                }
+            }
         }
     }
-    Scaffold(containerColor = Ink, contentColor = Color.White, snackbarHost = { SnackbarHost(snack) },
+    Box(Modifier.fillMaxSize()) {
+    Scaffold(modifier=if(focusing) Modifier.clearAndSetSemantics {} else Modifier,containerColor = Ink, contentColor = PaperText, snackbarHost = { SnackbarHost(snack) },
         bottomBar = {
             AnimatedVisibility(page!=1 || memos.current==null) {
-                Dock(page,sheet is Sheet.Edit || sheet is Sheet.Measure,{ next ->
+                Dock(page,sheet is Sheet.Edit || sheet is Sheet.Measure,page==2 && trendPage==1,{ next ->
                     if (next==0) chosen=null
                     page=next
                 }) {
                     when (page) {
                         1 -> memos.open(Memo())
-                        2 -> sheet=Sheet.Measure(today)
+                        2 -> when(trendPage) {
+                            1 -> focusing=true
+                            2 -> sheet=Sheet.Edit(today)
+                            else -> sheet=Sheet.Measure(today)
+                        }
                         else -> sheet=Sheet.Edit(day)
                     }
                 }
@@ -178,23 +233,32 @@ fun QingApp(vm: TodoViewModel) {
         }, label = "pages") { graph ->
             if (graph==1) MemoPage(memos,{ sheet=Sheet.Options }) { id,count ->
                 feedback()
-                scope.launch {
+                if(count==0 && id.isNotBlank()) locate(id)
+                else scope.launch {
                     if(id.isBlank()) { snack.showSnackbar("已记录体重"); return@launch }
-                    val task=db.dao().task(id)
-                    val date=if (task?.taskKind=="LONG") maxOf(today,task.startDate ?: today) else task?.dueDate ?: today
                     snack.currentSnackbarData?.dismiss()
                     if (snack.showSnackbar("已添加 $count 项","查看待办",duration=SnackbarDuration.Short)==SnackbarResult.ActionPerformed) {
-                        chosen=date.takeUnless { it==today }
-                        listVisit++; highlight=id; page=0
+                        locate(id)
                     }
                 }
             }
-            else if (graph==2) Trends(weights, today, { sheet = Sheet.Measure(it) }, { sheet = Sheet.Options })
+            else if (graph==2) Trends(weights,today,entries,{sheet=Sheet.Measure(it)},{sheet=Sheet.Options}) { trendPage=it }
             else key(listVisit) { Agenda(entries, today, day, highlight, { chosen = it.takeUnless { d -> d == today } },
                 { sheet = Sheet.Options }, ::toggle, { sheet = Sheet.Edit(it.task.dueDate ?: day, it) },
                 { sheet = Sheet.Edit(it.task.dueDate ?: day,it,addChild=true) },
                 { sheet = Sheet.Remove(it) }, { sheet = Sheet.Edit(day) },
-                { sheet = Sheet.Edit(day,longTerm=true) }, { sheet = Sheet.Timer(it) }) }
+                { sheet = Sheet.Edit(day,longTerm=true) }, { if(ReminderRuntime.alerts.clock.value!=null) focusing=true else sheet=Sheet.Timer(it) },
+                { focusing=true },::locate,{ id-> memos.openSource(id);page=1 },widgetView) }
+        }
+    }
+        // Keep the underlying scaffold's dock measured. Never animate the clock's bounds.
+        AnimatedVisibility(focusing,Modifier.matchParentSize(),
+            enter=fadeIn(tween(240))+scaleIn(initialScale=.985f,animationSpec=tween(330)),
+            exit=fadeOut(tween(180))) {
+            BackHandler { focusing=false }
+            Box(Modifier.fillMaxSize().background(Ink).safeDrawingPadding()) {
+                FocusSpace(entries,vm.foregroundEpoch) { focusing=false }
+            }
         }
     }
     sheet?.let { page ->
@@ -211,13 +275,14 @@ fun QingApp(vm: TodoViewModel) {
                     feedback()
                     state.hide()
                     close()
+                    if(page is Sheet.Timer) focusing=true
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { error = e.message?.takeIf { it.length <= 35 } ?: "未能保存，请检查后重试" }
                 finally { busy = false }
             }
         }
         ModalBottomSheet(onDismissRequest = { close() }, sheetState = state, containerColor = Panel,
-            contentColor = Color.White, shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)) {
+            contentColor = PaperText, shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)
                 .padding(bottom = 28.dp).imePadding(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 AnimatedVisibility(error != null) { Text(error.orEmpty(), color = MaterialTheme.colorScheme.error) }
@@ -229,7 +294,7 @@ fun QingApp(vm: TodoViewModel) {
                     }
                     is Sheet.Edit -> QuickEditor(page.entry, page.day, today, busy,vm.foregroundEpoch,page.longTerm,page.addChild, { count ->
                         close(); feedback()
-                        scope.launch { snack.showSnackbar("已添加 $count 项") }
+                        scope.launch { snack.showSnackbar("已处理 $count 项") }
                     }) { title, notes, weigh, date, time, freq, interval, days, session, plan ->
                         submit {
                             val saved = journal.schedule(page.entry, title, notes, weigh, date, time, freq, interval, days, session, plan)
@@ -284,6 +349,8 @@ fun QingApp(vm: TodoViewModel) {
 
 @Composable
 private fun SettingsPanel(vm: TodoViewModel) {
+    ThemeChooser()
+    HorizontalDivider(color=Subtle)
     AlertSettings(vm)
     HorizontalDivider(color=Subtle)
     FlashSettings(vm.memos.key)
@@ -292,7 +359,7 @@ private fun SettingsPanel(vm: TodoViewModel) {
 }
 
 @Composable
-private fun Dock(page: Int, open: Boolean, select: (Int) -> Unit, add: () -> Unit) {
+private fun Dock(page: Int, open: Boolean, play:Boolean, select: (Int) -> Unit, add: () -> Unit) {
 
     val angle by animateFloatAsState(if (open) 45f else 0f, bounce(), label = "add")
     BoxWithConstraints(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal=16.dp,vertical=14.dp)) {
@@ -301,10 +368,10 @@ private fun Dock(page: Int, open: Boolean, select: (Int) -> Unit, add: () -> Uni
     Row(Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.clip(CircleShape)
-            .background(Brush.verticalGradient(listOf(Color(0xFF25252B),Panel)))
+            .background(Brush.verticalGradient(listOf(tone(0xFF25252B,0xFFFFFFFF),Panel)))
             .border(1.dp,Rim,CircleShape).padding(5.dp)) {
             Box(Modifier.offset { IntOffset(position.roundToPx(),0) }.size(width,50.dp)
-                .background(Brush.linearGradient(listOf(Color(0xFF3C4432),Color(0xFF292F26))),CircleShape)
+                .background(Brush.linearGradient(listOf(lerp(Panel,Lime,.18f),lerp(Panel,Lime,.08f))),CircleShape)
                 .border(1.dp,Lime.copy(.14f),CircleShape))
             Row {
                 listOf("今日","备忘录","趋势").forEachIndexed { i, label ->
@@ -328,8 +395,8 @@ private fun Dock(page: Int, open: Boolean, select: (Int) -> Unit, add: () -> Uni
         Box(Modifier.size(64.dp).shadow(12.dp,CircleShape,ambientColor=Lime,spotColor=Lime)
             .background(Lime.copy(.15f),CircleShape).border(1.dp,Lime.copy(.38f),CircleShape)
             .padding(4.dp).clip(CircleShape).background(Citrus).border(1.dp,Rim,CircleShape)
-            .tap("新增", add), Alignment.Center) {
-            Icon(Icons.Default.Add, "新增", Modifier.size(32.dp).graphicsLayer { rotationZ = angle }, Ink)
+            .tap(if(play)"专注空间" else "新增", add), Alignment.Center) {
+            Icon(if(play)Icons.Default.PlayArrow else Icons.Default.Add, if(play)"专注空间" else "新增", Modifier.size(32.dp).graphicsLayer { rotationZ = angle }, Ink)
         }
     }
 }

@@ -1,0 +1,16 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_panel" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:gravity="center" android:background="@drawable/widget_night" android:padding="8dp">
+    <TextView android:id="@+id/widget_day" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:maxLines="1" android:ellipsize="end" android:text="自由专注" android:textSize="14sp" android:textColor="#ADAEB6"/>
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <TextView android:id="@+id/widget_time" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:gravity="center" android:maxLines="1" android:ellipsize="end" android:text="25:00" android:textColor="#FFFFFF"
+            android:fontFamily="sans-serif-light" android:textSize="36sp" android:autoSizeTextType="uniform" android:autoSizeMinTextSize="16sp" android:autoSizeMaxTextSize="44sp"/>
+        <Chronometer android:id="@+id/widget_elapsed" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:visibility="gone" android:gravity="center" android:maxLines="1" android:ellipsize="end" android:textColor="#FFFFFF"
+            android:fontFamily="sans-serif-light" android:textSize="34sp" android:autoSizeTextType="uniform" android:autoSizeMinTextSize="16sp" android:autoSizeMaxTextSize="42sp"/>
+    </FrameLayout>
+    <TextView android:id="@+id/widget_play" android:layout_width="match_parent" android:layout_height="30dp"
+        android:text="▶   开始" android:gravity="center" android:maxLines="1" android:ellipsize="end" android:textColor="#C4FA70" android:textSize="15sp" android:textStyle="bold"/>
+</LinearLayout>

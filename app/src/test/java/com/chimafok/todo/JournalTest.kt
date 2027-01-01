@@ -50,7 +50,7 @@ class JournalTest {
         assertTrue(db.journal().entries().first().isEmpty())
         assertEquals(682, db.journal().weight(day)?.tenths)
         val legacy = canonical(mapOf("format" to "Todo-App", "formatVersion" to 6, "schemaVersion" to 10,
-            "appVersion" to "1.5", "exportedAt" to 1L, "data" to file.data.tables.minus("memos").minus("weights").mapValues {
+            "appVersion" to "1.5", "exportedAt" to 1L, "data" to file.data.tables.minus("extra_records").minus("memos").minus("weights").mapValues {
                 (_, rs) -> rs.map { it.minus("taskKind").minus("monthMask").minus("parentId") }
             }))
         val migrated = BackupFormat.decode(legacy)

@@ -296,6 +296,7 @@ class TodoViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun applyBackup(document:BackupDocument,preview:BackupPreview,choices:Map<String,BackupChoice>) {
         // Imported definitions cannot inherit the device's previous opt-in.
         com.chimafok.todo.reminders.ReminderRuntime.choose(false)
+        com.chimafok.todo.reminders.ReminderRuntime.alerts.flushFocus()
         backup.apply(document,preview,choices)
     }
 
@@ -339,6 +340,37 @@ class TodoViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun restoreSeries(id: String, revision: Long) { recurring.restoreSeries(id, revision); reconcile() }
 
     // Each tap is a separate event, even on the same ongoing notification.
+    var widgetAdd by mutableStateOf(false)
+    class WidgetTarget(val action: String)
+    var widgetTarget by mutableStateOf<WidgetTarget?>(null)
+    internal fun openWidget(action:String, id:String?, revision:Long, day:String?) {
+        dismissReminderDetail()
+        widgetTarget=WidgetTarget(action)
+        if(action!="PLAY") return
+        viewModelScope.launch {
+            val runtime=com.chimafok.todo.reminders.ReminderRuntime
+            try {
+                if(runtime.alerts.clock.value?.left()==0L) withContext(Dispatchers.IO) { runtime.alerts.syncTimer() }
+                if(runtime.alerts.clock.value!=null) return@launch
+                val minutes=if(id==null) 25 else withContext(Dispatchers.IO) {
+                    val today=java.time.LocalDate.now()
+                    require(day==today.toString())
+                    val entry=eligiblePicks(database.journal().snapshot(),today).first {
+                        it.task.id==id && it.task.revision==revision
+                    }
+                    val durations=database.extras().list("estimate").estimates()
+                    durations[id] ?: durations[entry.seriesId] ?: 25
+                }
+                runtime.startCountdown(id.orEmpty(),if(id==null) 0L else revision,
+                    System.currentTimeMillis()+minutes*60_000L,total=minutes*60_000L)
+            } catch(e:kotlinx.coroutines.CancellationException) { throw e }
+            catch(_:Exception) {
+                if(runtime.alerts.clock.value==null)
+                    android.widget.Toast.makeText(getApplication<Application>(),"请重新选择专注任务",android.widget.Toast.LENGTH_SHORT).show()
+                com.chimafok.todo.TodayWidget.refresh(getApplication<Application>())
+            }
+        }
+    }
     class ReminderTarget(val id:String?, val revision:Long, val weigh:Boolean)
     var reminderTarget by mutableStateOf<ReminderTarget?>(null)
         private set

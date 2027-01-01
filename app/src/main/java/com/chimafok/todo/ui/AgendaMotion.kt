@@ -19,8 +19,8 @@ import androidx.compose.ui.unit.*
 import java.time.LocalDate
 import kotlin.math.*
 
-internal val Citrus = Brush.linearGradient(listOf(Color(0xFFE0FF9F), Lime, Color(0xFFA5EC51)))
-internal val Rim = Brush.linearGradient(listOf(Color.White.copy(alpha=.14f),Color.White.copy(alpha=.025f)))
+internal val Citrus get() = Brush.linearGradient(listOf(lerp(Lime,Color.White,.14f), Lime, lerp(Lime,Color.Black,.09f)))
+internal val Rim get() = Brush.linearGradient(listOf(PaperText.copy(alpha=.14f),PaperText.copy(alpha=.025f)))
 
 @Composable
 internal fun WeekRail(today:LocalDate, day:LocalDate, select:(LocalDate)->Unit) {
@@ -41,7 +41,7 @@ internal fun WeekRail(today:LocalDate, day:LocalDate, select:(LocalDate)->Unit) 
                 val date = monday.plusDays(i.toLong())
                 val selected = date == day
                 val weekday by animateColorAsState(if (selected) Ink else Muted,tween(145),label="weekday")
-                val digit by animateColorAsState(if (selected) Ink else if(date==today) Lime else Color.White,
+                val digit by animateColorAsState(if (selected) Ink else if(date==today) Lime else PaperText,
                     tween(145),label="date")
                 val scale by animateFloatAsState(if (selected) 1.10f else 1f,spring(.54f,540f),label="digit")
                 Column(Modifier.width(width).fillMaxHeight().clip(CircleShape).tap { select(date) },
@@ -91,6 +91,6 @@ internal fun ProgressTrack(fraction:Float, modifier:Modifier) {
     val value by animateFloatAsState(fraction,spring(.77f,410f),label="completion")
     Box(modifier.height(7.dp).clip(CircleShape).background(Subtle)) {
         Box(Modifier.fillMaxHeight().fillMaxWidth(value.coerceIn(0f,1f))
-            .background(Brush.horizontalGradient(listOf(Color(0xFF80DE7A),Lime,Color(0xFFE4FFB4))),CircleShape))
+            .background(Brush.horizontalGradient(listOf(tone(0xFF80DE7A,0xFF609A4E),Lime,tone(0xFFE4FFB4,0xFF548952))),CircleShape))
     }
 }

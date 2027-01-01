@@ -11,8 +11,8 @@ import java.time.*
 import java.util.UUID
 import java.util.Locale
 
-private val backupInsertOrder=listOf("memos","weights","categories","tags","recurring_series","series_rules","tasks","occurrences","series_tags","task_tags","series_reminders","reminders","reminder_overrides")
-private val backupDeleteOrder=listOf("memos","weights","occurrences","tasks","recurring_series","tags","categories")
+private val backupInsertOrder=listOf("extra_records","memos","weights","categories","tags","recurring_series","series_rules","tasks","occurrences","series_tags","task_tags","series_reminders","reminders","reminder_overrides")
+private val backupDeleteOrder=listOf("extra_records","memos","weights","occurrences","tasks","recurring_series","tags","categories")
 data class BackupPreview(val localFingerprint:String,val fileFingerprint:String,val mode:RestoreMode,val plan:BackupPlan)
 private data class BackupStore(val graph:BackupGraph,val anchors:List<RetentionAnchorEntity>,val fingerprint:String)
 

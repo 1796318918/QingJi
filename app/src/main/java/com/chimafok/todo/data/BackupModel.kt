@@ -53,9 +53,13 @@ val planBackupTables = LinkedHashMap(journalBackupTables).apply {
     val rules = getValue("series_rules")
     put("series_rules", rules.copy(fields = rules.fields + Field("monthMask","INTEGER",false)))
 }
-val backupTables = LinkedHashMap(planBackupTables).apply {
+val memoBackupTables = LinkedHashMap(planBackupTables).apply {
     put("memos",TableSpec(listOf(Field("id","TEXT",true),Field("title","TEXT",true),
         Field("body","TEXT",true),Field("createdAt","INTEGER",true),Field("updatedAt","INTEGER",true)),listOf("id")))
+}
+val backupTables = LinkedHashMap(memoBackupTables).apply {
+    put("extra_records", TableSpec(listOf(Field("kind","TEXT",true), Field("id","TEXT",true),
+        Field("value","TEXT",true)), listOf("kind","id")))
 }
 fun referencedImageIds(graph: BackupGraph): Set<String> = buildSet {
     (graph.rows("tasks") + graph.rows("recurring_series")).forEach { addAll(com.chimafok.todo.domain.decodeImageIds(it.optionalText("imageIds").orEmpty())) }
@@ -113,6 +117,24 @@ data class BackupConflict(val id: String, val label: String, val reason: String,
 data class BackupPlan(val graph: BackupGraph, val conflicts: List<BackupConflict>, val added: Int, val changed: Int,
     val removed: Int, val sameNames: Int, val localTaskCount: Int, val fileTaskCount: Int)
 
+private fun extraLabel(row: BackupRow, graph: BackupGraph): String {
+    val id = row.text("id")
+    fun label(table: String, key: String = "title") =
+        graph.rows(table).firstOrNull { it["id"] == id }?.text(key)?.takeIf { it.isNotBlank() } ?: id.take(8)
+    return when (row.text("kind")) {
+        "memo" -> "备忘录 · " + label("memos")
+        "source" -> "来源 · " + label("tasks")
+        "estimate" -> "预计时长 · " + label("tasks")
+        "slot" -> "计划时间 · " + label("tasks")
+        "picks" -> "今日重点 · $id"
+        "template" -> "任务模板"
+        "tagColor" -> "标签颜色 · " + label("tags", "name")
+        "focus" -> "专注记录"
+        "goal" -> "目标体重"
+        else -> "扩展记录"
+    }
+}
+
 /** Own a whole series, including its slots and reminder definitions, as one merge aggregate. */
 fun planBackup(local: BackupGraph, file: BackupGraph, mode: RestoreMode, choices: Map<String,BackupChoice> = emptyMap()): BackupPlan {
     // Format 1 had no ordering or preferences. Preserve those unknown values instead of clearing them.
@@ -137,6 +159,7 @@ fun planBackup(local: BackupGraph, file: BackupGraph, mode: RestoreMode, choices
         val rows=linkedMapOf<String,MutableMap<String,MutableList<BackupRow>>>()
         backupTables.keys.filter { it != "note_images" }.forEach { t -> graph.rows(t).forEach { row ->
             val id=when(t) {
+                "extra_records" -> "E/${rowKey(t,row)}"
                 "memos" -> "M/${row.text("id")}"
                 "weights" -> "W/${row.text("day")}"
                 "settings" -> "P/${row.text("id")}"
@@ -193,7 +216,7 @@ fun planBackup(local: BackupGraph, file: BackupGraph, mode: RestoreMode, choices
             if(automatic!=null)selected+=if(automatic==BackupChoice.FILE)y else x
             else {
                 val label=(x.rows("tasks")+y.rows("tasks")).map { it.text("title") }.distinct().take(2).joinToString("、").ifEmpty {
-                    (x.rows("categories")+y.rows("categories")+x.rows("tags")+y.rows("tags")).firstOrNull()?.text("name") ?: x.rows("memos").firstOrNull()?.let { "备忘录 · "+it.text("title").ifBlank { "无标题" } } ?: x.rows("weights").firstOrNull()?.let { "体重 · ${it.text("day")}" } ?: if(preferences) tr(R.string.text_general_settings_retention_and_language_a63e43) else tr(R.string.text_recurring_series_3b72e0)
+                    (x.rows("categories")+y.rows("categories")+x.rows("tags")+y.rows("tags")).firstOrNull()?.text("name") ?: x.rows("memos").firstOrNull()?.let { "备忘录 · "+it.text("title").ifBlank { "无标题" } } ?: x.rows("weights").firstOrNull()?.let { "体重 · ${it.text("day")}" } ?: x.rows("extra_records").firstOrNull()?.let { extraLabel(it, local) } ?: if(preferences) tr(R.string.text_general_settings_retention_and_language_a63e43) else tr(R.string.text_recurring_series_3b72e0)
                 }
                 conflicts+=BackupConflict(key,label,if(preferences)tr(R.string.text_retention_or_language_differs_please_choose_dbdb59) else if(trash)tr(R.string.text_local_or_imported_data_contains_trash_63377d) else if(missing)tr(R.string.text_series_or_related_data_differs_choose_4cc033) else tr(R.string.text_modification_times_are_equal_unknown_or_6fc70a),display(x,local),display(y,incoming))
                 selected+=if(choices[key]==BackupChoice.FILE)y else x

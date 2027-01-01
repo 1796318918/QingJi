@@ -25,7 +25,7 @@ internal fun ClearableChip(label:String, clearLabel:String, clear:(()->Unit)?, o
         verticalAlignment=Alignment.CenterVertically) {
         Box(Modifier.tap(action=open).heightIn(min=48.dp)
             .padding(start=15.dp,end=if (clear==null) 15.dp else 6.dp),Alignment.Center) {
-            Text(label,color=Color.White,fontSize=15.sp)
+            Text(label,color=PaperText,fontSize=15.sp)
         }
         if (clear!=null) Box(Modifier.size(40.dp,48.dp).tap(action=clear),Alignment.Center) {
             Icon(Icons.Default.Close,clearLabel,Modifier.size(18.dp),Muted)
@@ -47,7 +47,7 @@ internal fun NumberGrid(month:Boolean, mask:Int, toggle:(Int)->Unit) {
                     else Box(Modifier.weight(1f).height(43.dp).clip(CircleShape).background(bg)
                         .tap { toggle(bit) },Alignment.Center) {
                         Text(if (month) (index+1).toString() else "一二三四五六日"[col].toString(),
-                            color=if (selected) Ink else Color.White,fontSize=16.sp)
+                            color=if (selected) Ink else PaperText,fontSize=16.sp)
                     }
                 }
             }
@@ -70,7 +70,7 @@ internal fun BranchFields(branches:List<BranchDraft>, longTerm:Boolean, day:Loca
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     BasicTextField(child.title,{ if (it.length<=200) update(i,child.copy(title=it)) },
                         Modifier.weight(1f).focusRequester(focus).testTag("child-$i").padding(vertical=14.dp),
-                        textStyle=TextStyle(color=Color.White,fontSize=17.sp),singleLine=true,cursorBrush=SolidColor(Lime),
+                        textStyle=TextStyle(color=PaperText,fontSize=17.sp),singleLine=true,cursorBrush=SolidColor(Lime),
                         decorationBox={ inner -> Box { if (child.title.isEmpty()) Text("子任务 ${i+1}",color=Muted); inner() } })
                     ClearableChip(child.time?.toString() ?: "不限时","清除子任务时间",
                         if (child.time==null) null else ({ update(i,child.copy(time=null)) })) {

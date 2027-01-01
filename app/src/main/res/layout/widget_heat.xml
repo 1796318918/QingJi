@@ -1,0 +1,12 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_panel" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:background="@drawable/widget_night" android:paddingHorizontal="16dp" android:paddingVertical="12dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+        <TextView android:id="@+id/widget_day" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+            android:singleLine="true" android:text="最近 16 周" android:textSize="16sp" android:textStyle="bold" android:textColor="#FFFFFF"/>
+        <TextView android:id="@+id/widget_count" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:singleLine="true" android:text="热力图" android:textSize="15sp" android:textColor="#C4FA70"/>
+    </LinearLayout>
+    <ImageView android:id="@+id/widget_grid" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+        android:layout_marginTop="8dp" android:scaleType="fitCenter" android:src="@drawable/widget_heat_preview" android:contentDescription="近期完成热力图"/>
+</LinearLayout>

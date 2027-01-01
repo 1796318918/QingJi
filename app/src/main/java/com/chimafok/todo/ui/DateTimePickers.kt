@@ -98,12 +98,12 @@ fun TodoDatePicker(initial: LocalDate, onDismiss: () -> Unit, onDate: (LocalDate
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TodoTimePicker(initial: LocalTime, onDismiss: () -> Unit, onTime: (LocalTime) -> Unit) {
-    ClockDialog(initial,onDismiss,false,onTime)
+    ClockDialog(initial,onDismiss,false,onTime=onTime)
 }
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
-internal fun ClockDialog(initial:LocalTime,onDismiss:()->Unit,duration:Boolean,onTime:(LocalTime)->Unit) {
+internal fun ClockDialog(initial:LocalTime,onDismiss:()->Unit,duration:Boolean,focus:Boolean=false,onTime:(LocalTime)->Unit) {
     val state = rememberTimePickerState(initialHour = initial.hour, initialMinute = initial.minute, is24Hour = true)
     var dial by rememberSaveable { mutableStateOf(true) }
     val view = LocalView.current
@@ -130,7 +130,7 @@ internal fun ClockDialog(initial:LocalTime,onDismiss:()->Unit,duration:Boolean,o
     val minutes=state.hour*60+state.minute
     var now by remember { mutableStateOf(java.time.LocalDateTime.now()) }
     LaunchedEffect(duration) {
-        if(duration) while(true) { kotlinx.coroutines.delay(1000); now=java.time.LocalDateTime.now() }
+        if(duration && !focus) while(true) { kotlinx.coroutines.delay(1000); now=java.time.LocalDateTime.now() }
     }
     val inputValid = hourValue.text.toIntOrNull() in 0..23 && minuteValue.text.toIntOrNull() in 0..59
 
@@ -139,7 +139,7 @@ internal fun ClockDialog(initial:LocalTime,onDismiss:()->Unit,duration:Boolean,o
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
         title = {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(if(duration) "延后时长" else "选择时间", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                Text(if(focus) "专注时长" else if(duration) "延后时长" else "选择时间", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                 if (dial) ActionIconButton(R.drawable.ic_keyboard, "键盘输入", modifier = Modifier.testTag("time_input_mode")) {
                     view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                     hourValue = TextFieldValue(state.hour.toString().padStart(2, '0'))
@@ -154,7 +154,7 @@ internal fun ClockDialog(initial:LocalTime,onDismiss:()->Unit,duration:Boolean,o
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).testTag("time_picker"),
                 horizontalAlignment = Alignment.CenterHorizontally) {
-                if(duration) Row(verticalAlignment=Alignment.CenterVertically) {
+                if(duration && !focus) Row(verticalAlignment=Alignment.CenterVertically) {
                     TextButton(onClick={onTime(LocalTime.of(0,10))}) { Text("10 分钟后") }
                     Text(if(minutes==0) "请选择时长" else now.plusMinutes(minutes.toLong()).format(DateTimeFormatter.ofPattern("M月d日 HH:mm 提醒")))
                 }

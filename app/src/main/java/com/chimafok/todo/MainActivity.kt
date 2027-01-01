@@ -31,6 +31,13 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) openNotification(intent)
         setContent {
             com.chimafok.todo.i18n.LocalizedContent {
+                val light=com.chimafok.todo.ui.Appearance.light
+                androidx.compose.runtime.SideEffect {
+                    androidx.core.view.WindowCompat.getInsetsController(window,window.decorView).apply {
+                        isAppearanceLightStatusBars=light
+                        isAppearanceLightNavigationBars=light
+                    }
+                }
                 TodoTheme { QingApp(todoViewModel) }
             }
         }
@@ -59,6 +66,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openNotification(source: Intent) {
+        todoViewModel.widgetAdd=source.action=="app.qingji.NEW"
+        if (source.action in setOf("app.qingji.HEAT","app.qingji.TIMELINE","app.qingji.FOCUS","app.qingji.PLAY") &&
+            isWidgetLaunch(this,source)) {
+            todoViewModel.openWidget(requireNotNull(source.action).substringAfterLast('.'),
+                source.getStringExtra("task"),source.getLongExtra("revision",-1L),source.getStringExtra("day"))
+            return
+        }
         val weigh = source.action == "app.qingji.WEIGH"
         if (source.action == "app.qingji.OPEN" || weigh) {
             todoViewModel.openReminder(source.getStringExtra("task"),

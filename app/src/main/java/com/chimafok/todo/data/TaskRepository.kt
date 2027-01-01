@@ -101,14 +101,14 @@ class TaskRepository(private val db: TodoDatabase, private val clock: Clock = De
         return id
     }
 
-    internal suspend fun shiftChildren(id:String, from:LocalDate?, to:LocalDate?) {
+    internal suspend fun shiftChildren(id:String, from:LocalDate?, to:LocalDate?, explicit:Set<String> = emptySet()) {
         if (from == to || to == null) return
         for (child in db.journal().children(id)) {
-            if (child.dueDate != from || child.status == TaskStatus.COMPLETED) continue
+            if (child.id in explicit || child.dueDate != from || child.status == TaskStatus.COMPLETED) continue
             val next = child.copy(dueDate=to,updatedAt=clock.millis(),revision=child.revision+1)
             db.dao().update(next)
             saveReminders(db,next,null,clock.millis())
-            shiftChildren(child.id,from,to)
+            shiftChildren(child.id,from,to,explicit)
         }
     }
 
